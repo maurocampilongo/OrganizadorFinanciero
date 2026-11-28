@@ -99,6 +99,11 @@ check('botón "Buscar actualización" conectado', /id="btn-update"/.test(html) &
 check('forceUpdate pide update() y recarga sin caché', /async function forceUpdate/.test(inline[0][2]) && /registration\.update\(\)/.test(inline[0][2]) && /location\.replace\(/.test(inline[0][2]));
 check('forceUpdate compara la versión publicada (no solo sw.js)', /fetchPublishedVersion\(\)/.test(inline[0][2]) && /published !== VERSION/.test(inline[0][2]));
 check('sw.js informa la versión publicada y revalida la navegación', /type === 'version'/.test(sw) && /cache: 'no-cache'/.test(sw) && /async function freshVersion_/.test(sw));
+const shellVersion = (sw.match(/const SHELL_VERSION = '([0-9][0-9.]*)'/) || [])[1];
+const appVersion = (html.match(/const VERSION = '([0-9][0-9.]*)'/) || [])[1];
+check('la versión del SW coincide con la de la app', !!shellVersion && shellVersion === appVersion, shellVersion + ' vs ' + appVersion);
+check('el cache del SW se versiona por release', /const CACHE_NAME = 'gastos-shell-v' \+ SHELL_VERSION;/.test(sw));
+check('la app se auto-actualiza al abrir', /async function autoUpdateOnLoad/.test(inline[0][2]) && /of\.autoUpdate/.test(inline[0][2]));
 check('limpia el ?v= que agrega la recarga forzada', /function cleanVersionParam/.test(inline[0][2]) && /cleanVersionParam\(\);\n?\s*\$/.test(inline[0][2]));
 
 console.log('== Seguridad estatica ==');

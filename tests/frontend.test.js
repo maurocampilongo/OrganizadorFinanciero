@@ -1163,7 +1163,7 @@ const SIGN_IN = `(() => {
     })()`);
     const labelNow = await cdp.eval(`document.getElementById('version-label').textContent`);
     check('el SW informa la versión publicada de la app', swVersion.version === labelNow.replace(/^v/, ''), JSON.stringify(swVersion) + ' vs ' + labelNow);
-    check('el SW nuevo usa el cache v14', /gastos-shell-v14/.test(String(swVersion.shell || '')), String(swVersion.shell));
+    check('el SW usa un cache versionado', String(swVersion.shell || '') === 'gastos-shell-v' + swVersion.version, String(swVersion.shell));
 
     console.log('\n== Actualizar app (botón) ==');
     const updateNoop = await cdp.eval(`(async () => {
@@ -1251,6 +1251,19 @@ const SIGN_IN = `(() => {
       } catch (err) { return ''; }
     }, 20000, 'recarga con la versión publicada nueva');
     check('el botón detecta la versión publicada nueva y recarga', updated === 'v9.9.9', updated);
+
+    console.log('\n== Auto-actualización al abrir ==');
+    servedVersion = '9.9.10';
+    try {
+      await cdp.eval(`__OF__.autoUpdateOnLoad()`);
+    } catch (err) { /* la recarga corta el eval */ }
+    const autoUpdated = await waitFor(async () => {
+      try {
+        const label = await cdp.eval(`document.getElementById('version-label') ? document.getElementById('version-label').textContent : ''`);
+        return label === 'v9.9.10' ? label : '';
+      } catch (err) { return ''; }
+    }, 20000, 'auto-actualización a la versión publicada');
+    check('al abrir, la app se actualiza sola si hay versión nueva', autoUpdated === 'v9.9.10', autoUpdated);
     servedVersion = '';
 
     console.log('');

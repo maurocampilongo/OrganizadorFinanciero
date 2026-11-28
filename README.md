@@ -446,7 +446,7 @@ secreta sino de un `idToken` firmado por Google que se valida en cada request.
 | La app no ofrece instalarse | falta HTTPS/manifest/SW o ya está instalada | abrí la URL de Pages en Chrome, no un archivo local |
 | Las fechas se corren un día | zona horaria del script o de la planilla | ambas deben ser `America/Argentina/Buenos_Aires` |
 | “No pudimos guardar el gasto” + log “Sin planilla” | `SHEET_ID` incorrecto o sin permisos | revisá el ID y que la cuenta del script tenga acceso |
-| Los cambios no se ven | falta nueva versión o caché del SW | deployá una versión nueva (`--deploymentId`) y tocá **Buscar actualización** (compara la versión publicada y recarga) |
+| Los cambios no se ven | falta nueva versión o caché del SW | deployá una versión nueva (`--deploymentId`) y tocá **Buscar actualización**; si sigue igual, **abrí la app dos veces** (la primera apertura puede servir el HTML viejo de la caché de 10 min de Pages) |
 | Al **Compartir → Gastos** aparece `405` | el *service worker* no está activo y el POST del `share_target` lo recibe GitHub Pages, que solo sirve GET/HEAD | abrí la app instalada una vez con internet, tocá **Buscar actualización** al pie y volvé a compartir; si sigue, reinstalá la PWA (la app avisa con un cartel amarillo si el SW no está listo) |
 | Al **Compartir → Gastos** dice “no envió ninguna imagen” | la app de origen compartió solo texto o un archivo que no es imagen | volvé a compartir la captura (el `share_target` acepta jpeg/png/webp/heic) |
 
