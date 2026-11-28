@@ -85,6 +85,9 @@ check('sw.js responde al share_target con ?shared=empty si no hay imagen', /hand
 check('sw.js no deja el POST sin respuesta', /event\.respondWith\(/.test(sw) && /Response\.redirect\(/.test(sw));
 check('el SW se registra apenas carga (no en el evento load)', /serviceWorker\s*\n?\s*\.register\('sw\.js'/.test(inline[0][2]) && !/window\.addEventListener\('load'/.test(inline[0][2]));
 check('la app explica el ?shared=empty', /shared === 'empty'/.test(inline[0][2]) && /no envió ninguna imagen/.test(inline[0][2]));
+check('botón "Buscar actualización" conectado', /id="btn-update"/.test(html) && /\$\('btn-update'\)\.addEventListener\('click', forceUpdate\)/.test(inline[0][2]));
+check('forceUpdate pide update() y recarga sin caché', /async function forceUpdate/.test(inline[0][2]) && /registration\.update\(\)/.test(inline[0][2]) && /location\.replace\(/.test(inline[0][2]));
+check('limpia el ?v= que agrega la recarga forzada', /function cleanVersionParam/.test(inline[0][2]) && /cleanVersionParam\(\);\n?\s*\$/.test(inline[0][2]));
 
 console.log('== Seguridad estatica ==');
 check('CSP presente', /Content-Security-Policy/.test(html));

@@ -907,6 +907,23 @@ const SIGN_IN = `(() => {
     })()`);
     check('no avisa problemas al compartir cuando el SW está activo', shareReady.exists === true && shareReady.hidden === true && shareReady.controlled === true, JSON.stringify(shareReady));
 
+    console.log('\n== Actualizar app (botón) ==');
+    const updateNoop = await cdp.eval(`(async () => {
+      await __OF__.forceUpdate();
+      return {
+        text: document.getElementById('update-status').textContent,
+        disabled: document.getElementById('btn-update').disabled
+      };
+    })()`);
+    check('"Buscar actualización" avisa cuando ya es la última versión', updateNoop.text.indexOf('última versión') > -1 && updateNoop.disabled === false, JSON.stringify(updateNoop));
+
+    const cleanParam = await cdp.eval(`(() => {
+      history.replaceState(null, '', location.pathname + '?debug=1&v=999');
+      __OF__.cleanVersionParam();
+      return location.search;
+    })()`);
+    check('limpia el ?v= que agrega la recarga forzada', cleanParam === '?debug=1', cleanParam);
+
     console.log('\n== Superficie de depuración ==');
     await cdp.send('Page.navigate', { url: 'http://127.0.0.1:' + PORT + '/index.html' });
     await waitFor(() => cdp.eval('document.readyState === "complete"'), 15000, 'recarga sin debug');

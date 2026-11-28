@@ -517,6 +517,7 @@ izquierda), el monto con dos decimales y la columna `Registrado` con fecha y hor
 - [ ] Gasto por foto: banner de revisión + 5 campos autocompletados.
 - [ ] Monto con coma (`1234,56`) se guarda como `1234.56`.
 - [ ] Cerrar y reabrir la PWA: sigue logueado (hasta ~1 h) y abre sin conexión.
+- [ ] Botón **Buscar actualización** al pie: responde *“Ya tenés la última versión”*.
 - [ ] (Opcional) `curl` con `{"action":"save"}` sin token → `{"ok":false,"error":"AUTH"}`.
 
 ---
