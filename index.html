@@ -214,6 +214,14 @@
       color: var(--text); font: inherit; font-size: 1rem;
     }
     .cat-add input:focus { outline: 2px solid rgba(245, 179, 1, 0.45); outline-offset: 1px; }
+    .field-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .link {
+      background: none; border: 0; color: var(--accent); font: inherit;
+      font-size: 0.78rem; font-weight: 600; padding: 6px 2px; cursor: pointer;
+    }
+    .link:hover { text-decoration: underline; }
+    .cat-diag { white-space: pre-wrap; word-break: break-word; margin: 0 0 8px; font-size: 0.78rem; color: var(--muted); }
+    .cat-diag[hidden] { display: none; }
 
     .date-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; gap: 8px; align-items: stretch; }
     .step {
@@ -319,8 +327,10 @@
               <button type="button" class="ghost" id="btn-cat-add">Agregar</button>
               <button type="button" class="ghost" id="btn-cat-cancel" hidden>Cancelar</button>
             </div>
-            <p class="recent-empty" id="cat-status" role="status" aria-live="polite"></p>
+            <p class="status" id="cat-status" role="status" aria-live="polite"></p>
+            <p class="cat-diag" id="cat-diag" hidden></p>
             <ul class="recent" id="cat-list"></ul>
+            <button type="button" class="ghost" id="btn-cat-diag">Diagnóstico</button>
           </div>
         </section>
 
@@ -385,7 +395,10 @@
             </div>
 
             <div class="field">
-              <label for="categoria">Categoría</label>
+              <div class="field-row">
+                <label for="categoria">Categoría</label>
+                <button type="button" class="link" id="btn-cat-open">＋ Editar categorías</button>
+              </div>
               <select id="categoria" name="categoria" required></select>
             </div>
 
@@ -429,7 +442,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.14.1</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.14.2</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -457,7 +470,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.14.1';
+    const VERSION = '1.14.2';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -1798,6 +1811,8 @@
         submitCatForm: submitCatForm,
         deleteCategoria: deleteCategoria,
         startRenameCategoria: startRenameCategoria,
+        openCategorias: openCategorias,
+        showDiag: showDiag,
         rememberComercio: rememberComercio,
         forgetComercio: forgetComercio,
         findComercio: findComercio,
@@ -1955,7 +1970,7 @@
         );
         loadMeta();
       } catch (err) {
-        setCatStatus('No pudimos guardar la categoría. ' + (err && err.message ? err.message : 'Reintentá.'), 'error');
+        setCatStatus('No pudimos guardar la categoría. ' + describeError(err), 'error');
       } finally {
         $('btn-cat-add').disabled = false;
       }
@@ -1980,13 +1995,53 @@
         );
         loadMeta();
       } catch (err) {
-        setCatStatus('No pudimos borrar la categoría. ' + (err && err.message ? err.message : 'Reintentá.'), 'error');
+        setCatStatus('No pudimos borrar la categoría. ' + describeError(err), 'error');
       }
+    }
+
+    /** Mensaje de error con el código del backend, para poder diagnosticar. */
+    function describeError(err) {
+      const message = err && err.message ? err.message : 'Reintentá.';
+      return err && err.code ? '[' + err.code + '] ' + message : message;
+    }
+
+    /** Pide el diagnóstico al backend y lo muestra en el panel. */
+    async function showDiag() {
+      const out = $('cat-diag');
+      if (!out) return;
+      out.hidden = false;
+      out.textContent = 'Consultando…';
+      try {
+        const data = await api('diag', {}, APP_CONFIG.FETCH_TIMEOUT_MS);
+        const lineas = [
+          'Versión backend: ' + (data.version || '?'),
+          'Hojas: ' + ((data.hojas || []).join(', ') || '(ninguna)'),
+          'Categorías (' + ((data.categorias || []).length) + '): ' + ((data.categorias || []).join(', ') || '(ninguna)'),
+          'Comercios memorizados: ' + (data.comercios || 0),
+          'Gastos: ' + (data.gastos || 0)
+        ];
+        if ((data.problemas || []).length) lineas.push('PROBLEMAS: ' + data.problemas.join(' | '));
+        out.textContent = lineas.join('\n');
+      } catch (err) {
+        out.textContent = 'No pudimos consultar el diagnóstico. ' + describeError(err);
+      }
+    }
+
+    /** Desde el formulario: abre el detalle y enfoca el alta de categorías. */
+    function openCategorias() {
+      const body = $('summary-body');
+      if (body && body.hidden) $('btn-summary-toggle').click();
+      try {
+        $('cat-nombre').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        $('cat-nombre').focus();
+      } catch (err) { /* ignorado */ }
     }
 
     function initCategorias() {
       $('btn-cat-add').addEventListener('click', submitCatForm);
       $('btn-cat-cancel').addEventListener('click', () => { resetCatForm(); setCatStatus(''); });
+      $('btn-cat-diag').addEventListener('click', showDiag);
+      $('btn-cat-open').addEventListener('click', openCategorias);
       $('cat-nombre').addEventListener('keydown', (event) => {
         if (event.key !== 'Enter') return;
         event.preventDefault();
