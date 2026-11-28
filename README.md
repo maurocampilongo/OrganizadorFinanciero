@@ -360,6 +360,23 @@ directo el **alias** y la **categoría**, sin importar la razón social que impr
 - Si el CUIT no cuadra (dígito verificador) o el documento es ilegible, la app lo
   avisa en el banner amarillo y no crea ningún mapeo.
 
+### Avisos por mail (opcional, en preparación)
+
+El backend puede leer los avisos de compras que llegan a tu Gmail (Uber, PedidosYa,
+banco, tarjeta) y cargarlos solos. Primer paso, el **diagnóstico**:
+
+1. En el editor de Apps Script elegí la función **`diagMails`** → **Ejecutar**.
+2. Aceptá el permiso de Gmail la primera vez.
+3. Mirá el registro: remitentes y asuntos detectados, cuántos tienen importe y 5
+   muestras del texto (con tarjetas y CBU tapados).
+
+Opcional: **`diagMails(true)`** prueba además la extracción con IA en 3 avisos
+(consume 3 requests de Gemini). La búsqueda se ajusta con la Propiedad del script
+`MAIL_QUERY` (por ejemplo `newer_than:30d from:banco.com`).
+
+> El permiso de Gmail pide acceso al correo de la cuenta dueña del script. Se usa
+> solo para leer estos avisos y no se guarda el cuerpo de los mails.
+
 ## Personalización
 
 | Qué | Dónde | Nota |

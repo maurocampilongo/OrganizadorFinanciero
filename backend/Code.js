@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.12.0';
+var VERSION = '1.13.0';
 
 /**
  * Valores de referencia.
@@ -78,6 +78,22 @@ var CONFIG = {
   CATEGORIAS_HEADER: 'Categoría',
   MAX_CATEGORIAS: 40,
   MAX_CATEGORIA_CHARS: 30,
+
+  // Avisos por mail (Gmail). MAIL_QUERY se puede pisar con una Propiedad del script.
+  MAIL_LOOKBACK_DAYS: 7,
+  MAIL_MAX_PER_RUN: 25,
+  MAIL_SAMPLE_CHARS: 700,
+  // Filtros extra: la ventana (newer_than:Nd) la agrega mailQuery_.
+  MAIL_QUERY: '-in:spam -in:trash',
+  MAIL_MAX_TEXTO: 4000,
+  // Sólo para orientar el diagnóstico (no filtra: la IA decide qué es un gasto).
+  MAIL_REMITENTES: [
+    'uber', 'pedidosya', 'rappi', 'cabify', 'didi', 'mercadopago', 'mercado pago', 'mODO',
+    'naranja', 'galicia', 'santander', 'bbva', 'macro', 'brubank', 'uala', 'nubank',
+    'ciudad', 'supervielle', 'icbc', 'credicoop', 'patagonia', 'hsbc', 'frances',
+    'hipotecario', 'banco', 'visa', 'mastercard', 'amex', 'tarjeta', 'personal pay', 'cuenta dni'
+  ],
+  MAIL_ASUNTOS: ['consumo', 'compra', 'débito', 'debito', 'pago', 'transferencia', 'operación', 'operacion', 'aviso de', 'resumen'],
   MIN_DOC_DIGITS: 7,
   MAX_DOC_DIGITS: 11,
 
@@ -624,7 +640,14 @@ function handleExtract_(body) {
  * La API key viaja en el header x-goog-api-key (no en la URL).
  */
 function geminiExtract_(base64, mimeType) {
-  var result = geminiRequest_(base64, mimeType);
+  return geminiParse_(geminiRequest_(base64, mimeType));
+}
+
+function geminiExtractText_(texto) {
+  return geminiParse_(geminiRequestText_(texto));
+}
+
+function geminiParse_(result) {
   if (!result.ok) return geminiFailure_(result);
 
   var text = result.text;
@@ -714,16 +737,28 @@ function geminiFailure_(result) {
 }
 
 /** Payload para un modelo concreto. thinkingConfig solo existe en la familia 2.5. */
-function geminiPayload_(model, base64, mimeType) {
-  var generationConfig = {
+function geminiGenerationConfig_(model) {
+  var config = {
     temperature: 0.1,
     topP: 0.8,
     maxOutputTokens: CONFIG.GEMINI_MAX_OUTPUT_TOKENS,
     responseMimeType: 'application/json',
     responseSchema: geminiSchema_()
   };
-  if (/^gemini-2\.5/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  if (/^gemini-2\.5/.test(model)) config.thinkingConfig = { thinkingBudget: 0 };
+  return config;
+}
 
+function geminiSafetySettings_() {
+  return [
+    { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+    { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+    { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+    { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }
+  ];
+}
+
+function geminiPayload_(model, base64, mimeType) {
   return {
     contents: [{
       role: 'user',
@@ -732,13 +767,20 @@ function geminiPayload_(model, base64, mimeType) {
         { inline_data: { mime_type: mimeType, data: base64 } }
       ]
     }],
-    generationConfig: generationConfig,
-    safetySettings: [
-      { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-      { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
-      { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
-      { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }
-    ]
+    generationConfig: geminiGenerationConfig_(model),
+    safetySettings: geminiSafetySettings_()
+  };
+}
+
+/** Igual que geminiPayload_ pero para avisos en texto (mails/notificaciones). */
+function geminiPayloadText_(model, texto) {
+  return {
+    contents: [{
+      role: 'user',
+      parts: [{ text: buildMailPrompt_() + '\n\n--- TEXTO DEL AVISO ---\n' + texto }]
+    }],
+    generationConfig: geminiGenerationConfig_(model),
+    safetySettings: geminiSafetySettings_()
   };
 }
 
@@ -829,6 +871,15 @@ function geminiModelChain_() {
  * Devuelve { ok, status, text, model, detail }.
  */
 function geminiRequest_(base64, mimeType) {
+  return geminiCall_(function (model) { return geminiPayload_(model, base64, mimeType); });
+}
+
+/** Versión para avisos en texto (mails / notificaciones pegadas). */
+function geminiRequestText_(texto) {
+  return geminiCall_(function (model) { return geminiPayloadText_(model, texto); });
+}
+
+function geminiCall_(buildPayload) {
   var apiKey = setting_('GEMINI_API_KEY');
   if (isPlaceholder_(apiKey)) {
     return { ok: false, code: 'CONFIG', status: 0, model: CONFIG.GEMINI_MODEL, detail: 'GEMINI_API_KEY ausente', text: '' };
@@ -841,7 +892,7 @@ function geminiRequest_(base64, mimeType) {
   for (var i = 0; i < models.length; i++) {
     var model = models[i];
     var url = CONFIG.GEMINI_ENDPOINT + '/' + encodeURIComponent(model) + ':generateContent';
-    var payload = geminiPayload_(model, base64, mimeType);
+    var payload = buildPayload(model);
 
     for (var attempt = 1; attempt <= CONFIG.GEMINI_MAX_ATTEMPTS; attempt++) {
       var startedAt = Date.now();
@@ -1901,6 +1952,15 @@ function selfTest(runGemini) {
   }
 
   line('');
+  try {
+    GmailApp.getInboxUnreadCount();
+    var candidatos = GmailApp.search(mailQuery_(), 0, CONFIG.MAIL_MAX_PER_RUN).length;
+    line('Gmail: OK (' + candidatos + ' avisos candidatos en ' + CONFIG.MAIL_LOOKBACK_DAYS + ' días)');
+  } catch (err) {
+    line('Gmail: no autorizado o con error — ' + shortError_(err));
+    warnings.push('Gmail sin permiso: corré diagMails() y aceptá el acceso.');
+  }
+
   if (runGemini) {
     var probe = geminiPing_();
     line('Gemini: ' + (probe.ok ? 'OK (' + CONFIG.GEMINI_MODEL + ')' : 'FALLA — ' + probe.detail));
@@ -2170,4 +2230,210 @@ function auditSheet() {
   line('Total de filas de datos: ' + dataRows);
 
   return finish();
+}
+
+/* ============================================================================
+ * 8. Avisos por mail (Gmail)
+ *
+ * Por ahora solo el diagnóstico: lee los últimos días de correo, muestra qué
+ * remitentes/asuntos hay y (opcional) prueba la extracción con IA. Con eso se
+ * define qué se procesa después y con qué búsqueda.
+ * ========================================================================== */
+
+/** Cuenta con la que corre el script ('' si no se puede leer). */
+function scriptOwnerEmail_() {
+  try { return String(Session.getEffectiveUser().getEmail() || ''); } catch (err) { return ''; }
+}
+
+/** Búsqueda de Gmail. Se puede pisar con la Propiedad del script MAIL_QUERY. */
+function mailQuery_(dias) {
+  var base = ensureString_(setting_('MAIL_QUERY')) || CONFIG.MAIL_QUERY;
+  if (base.indexOf('newer_than:') > -1) return base;
+  var ventana = Number(dias) > 0 ? Number(dias) : CONFIG.MAIL_LOOKBACK_DAYS;
+  return 'newer_than:' + ventana + 'd ' + base;
+}
+
+function ensureString_(value) {
+  return String(value === null || value === undefined ? '' : value).trim();
+}
+
+/** Enmascara tarjetas/CBU y recorta: el diagnóstico no debe exponer números largos. */
+function maskMailBody_(text, maxChars) {
+  var s = collapseSpaces_(String(text || '').replace(/\r/g, ' '));
+  s = s.replace(/\b(?:\d[ -]?){13,}\b/g, '****');
+  var limit = Number(maxChars) > 0 ? Number(maxChars) : CONFIG.MAIL_SAMPLE_CHARS;
+  if (s.length > limit) s = s.slice(0, limit) + '…';
+  return s;
+}
+
+/** ¿El aviso tiene pinta de gasto? Devuelve la coincidencia (o ''). */
+function mailLooksLikeExpense_(from, subject, body) {
+  var haystack = normalizeKey_(ensureString_(from) + ' ' + ensureString_(subject) + ' ' + ensureString_(body).slice(0, 400));
+  var listas = [CONFIG.MAIL_REMITENTES, CONFIG.MAIL_ASUNTOS];
+  for (var l = 0; l < listas.length; l++) {
+    var lista = listas[l] || [];
+    for (var i = 0; i < lista.length; i++) {
+      if (haystack.indexOf(normalizeKey_(lista[i])) > -1) return lista[i];
+    }
+  }
+  return '';
+}
+
+/** ¿El texto menciona un importe? (señal fuerte de gasto). */
+function mailHasAmount_(text) {
+  return /(\$\s?\d|ARS\s?\d|(importe|total|monto)[^0-9]{0,15}\d)/i.test(String(text || ''));
+}
+
+/** Texto plano de un mail, listo para la IA. */
+function mailToText_(message) {
+  var from = ensureString_(message.getFrom());
+  var subject = ensureString_(message.getSubject());
+  var date = new Date();
+  try { date = message.getDate() || date; } catch (err) { /* ignorado */ }
+  var body = '';
+  try { body = message.getPlainBody() || ''; } catch (err) { body = ''; }
+  return [
+    'De: ' + from,
+    'Asunto: ' + subject,
+    'Fecha: ' + Utilities.formatDate(date, scriptTimeZone_(), 'yyyy-MM-dd HH:mm'),
+    '',
+    collapseSpaces_(body).slice(0, CONFIG.MAIL_MAX_TEXTO)
+  ].join('\n');
+}
+
+function buildMailPrompt_() {
+  return [
+    'Sos un asistente experto en leer avisos de compras, pagos y débitos de bancos, tarjetas y billeteras de Argentina (Uber, PedidosYa, Mercado Pago, homebanking, etc.).',
+    'El texto es un mail o una notificación. Extraé el gasto y devolvé SOLO el JSON solicitado.',
+    '',
+    'Reglas:',
+    '- Si el aviso NO es un gasto (acreditación, resumen sin importe, publicidad, aviso de seguridad o de vencimiento), usá concepto "No es un gasto" y monto 0.',
+    '- fecha: fecha de la operación en formato YYYY-MM-DD. Si no figura, usá ' + todayIso_() + '.',
+    '- concepto: comercio o motivo, corto y legible (máx. 60 caracteres). Si dice "PEDIDOSYA*LA PASA", usá "PedidosYa". Sin números de tarjeta, cupón ni operación.',
+    '- monto: total cobrado en pesos, como número con punto decimal y sin separador de miles. Si hay propina o cuotas, usá el total.',
+    '- categoria: exactamente una de: ' + readCategorias_().join(', ') + '.',
+    '- persona: exactamente una de: ' + CONFIG.PEOPLE.join(', ') + '. Si no se puede determinar, usá "' + CONFIG.PEOPLE[0] + '".',
+    '- documento: CUIT/CUIL del comercio si aparece, solo dígitos.'
+  ].join('\n');
+}
+
+/**
+ * Diagnóstico de avisos por mail. Se corre desde el editor de Apps Script:
+ *   diagMails()      -> remitentes, asuntos y muestras (sin IA, no consume cuota)
+ *   diagMails(true)  -> además prueba la extracción con IA en 3 avisos
+ */
+function diagMails(conIA) {
+  var lines = [];
+  var problemas = [];
+  function line(text) { lines.push(text); }
+
+  line('== Organizador Financiero — diagnóstico de mails ' + VERSION + ' ==');
+  line('Cuenta del script: ' + (maskEmail_(scriptOwnerEmail_()) || '(no se pudo leer)'));
+  line('Búsqueda: ' + mailQuery_());
+  line('');
+
+  var threads = [];
+  try {
+    GmailApp.getInboxUnreadCount(); // fuerza el chequeo de permiso
+    threads = GmailApp.search(mailQuery_(), 0, CONFIG.MAIL_MAX_PER_RUN);
+  } catch (err) {
+    problemas.push('Gmail: ' + shortError_(err));
+    line('Gmail: FALLA — ' + shortError_(err));
+    line('  Solución: volvé a ejecutar esta función y aceptá el permiso de Gmail.');
+  }
+
+  if (!threads.length && !problemas.length) {
+    line('No encontramos mails con esa búsqueda.');
+    line('  · Si los avisos llegan a otra cuenta, reenvialos a esta misma casilla.');
+    line('  · Podés ampliar la búsqueda con la Propiedad del script MAIL_QUERY');
+    line('    (ej.: newer_than:15d desde:banco.com).');
+  }
+
+  var porRemitente = {};
+  var muestras = [];
+  var total = 0;
+  var conImporte = 0;
+
+  threads.forEach(function (thread) {
+    var messages = [];
+    try { messages = thread.getMessages() || []; } catch (err) { messages = []; }
+    if (!messages.length) return;
+
+    // Solo el último mensaje del hilo (el aviso original suele ser el primero,
+    // pero el último es el que tiene el estado final del envío).
+    var message = messages[messages.length - 1];
+    total++;
+
+    var from = ensureString_(message.getFrom());
+    var subject = ensureString_(message.getSubject());
+    var body = '';
+    try { body = message.getPlainBody() || ''; } catch (err) { body = ''; }
+
+    var dominio = (from.match(/@([^>\s]+)/) || [])[1] || from;
+    porRemitente[dominio] = (porRemitente[dominio] || 0) + 1;
+
+    var importe = mailHasAmount_(body + ' ' + subject);
+    if (importe) conImporte++;
+
+    if (muestras.length < 5) {
+      muestras.push({
+        from: from,
+        subject: subject,
+        date: new Date(),
+        importe: importe,
+        coincide: mailLooksLikeExpense_(from, subject, body),
+        body: maskMailBody_(body),
+        message: message
+      });
+    }
+  });
+
+  line('Mails analizados: ' + total + ' · con importe: ' + conImporte);
+  line('');
+  line('Remitentes (top 10):');
+  if (!Object.keys(porRemitente).length) line('  (ninguno)');
+  Object.keys(porRemitente)
+    .sort(function (a, b) { return porRemitente[b] - porRemitente[a]; })
+    .slice(0, 10)
+    .forEach(function (dominio) { line('  ' + dominio + ': ' + porRemitente[dominio]); });
+
+  line('');
+  line('Muestras (' + muestras.length + '):');
+  muestras.forEach(function (m, i) {
+    var fecha = '';
+    try { fecha = Utilities.formatDate(m.message.getDate(), scriptTimeZone_(), 'yyyy-MM-dd HH:mm'); } catch (err) { fecha = ''; }
+    line('  [' + (i + 1) + '] ' + fecha + ' · ' + m.from);
+    line('      Asunto: ' + m.subject.slice(0, 120));
+    line('      Importe: ' + (m.importe ? 'sí' : 'no') + ' · Coincide con la lista: ' + (m.coincide || 'no'));
+    line('      Texto: ' + m.body);
+    line('');
+  });
+
+  if (conIA && muestras.length) {
+    line('== Prueba de extracción con IA (3 avisos) ==');
+    muestras.slice(0, 3).forEach(function (m, i) {
+      var result = geminiExtractText_(mailToText_(m.message));
+      if (!result.ok) {
+        line('  [' + (i + 1) + '] FALLA — ' + result.message + (result.detail ? ' (' + result.detail + ')' : ''));
+        return;
+      }
+      var normalizado = normalizeExtraction_(result.data);
+      var d = normalizado.data;
+      line('  [' + (i + 1) + '] ' + d.fecha + ' · ' + (d.concepto || '(sin concepto)') + ' · ' + d.monto + ' · ' + d.categoria +
+        (d.documento ? ' · doc ' + formatDoc_(d.documento) : ''));
+      if (normalizado.warnings.length) line('      Avisos: ' + normalizado.warnings.join(' '));
+    });
+    line('');
+  } else if (muestras.length) {
+    line('Sugerencia: corré diagMails(true) para probar la extracción con IA (consume 3 requests).');
+    line('');
+  }
+
+  line('PROBLEMAS (' + problemas.length + ')');
+  problemas.forEach(function (item) { line('  - ' + item); });
+  line('');
+  line('RESULTADO: ' + (problemas.length ? 'revisar' : 'ok'));
+
+  console.log(lines.join('\n'));
+  return lines.join('\n');
 }

@@ -92,6 +92,8 @@ check('backend con hoja Comercios y aprendizaje', /COMERCIOS_SHEET: 'Comercios'/
 check('backend expone comercios en meta', /comercios: readComercios_\(\)/.test(codeJs));
 check('backend con hoja Categorías y acciones', /CATEGORIAS_SHEET: 'Categorías'/.test(codeJs) && /function readCategorias_/.test(codeJs) && /'saveCategoria'/.test(codeJs) && /'deleteCategoria'/.test(codeJs));
 check('la IA usa las categorías vigentes', /enum: readCategorias_\(\)\.slice\(\)/.test(codeJs));
+check('backend con diagnóstico de mails (Gmail)', /function diagMails/.test(codeJs) && /function mailQuery_/.test(codeJs) && /function geminiRequestText_/.test(codeJs));
+check('appsscript declara el permiso de Gmail', appsscript.oauthScopes.indexOf('https://mail.google.com/') > -1, JSON.stringify(appsscript.oauthScopes));
 check('la app gestiona categorías (alta, rename, borrado)', /async function submitCatForm/.test(inline[0][2]) && /async function deleteCategoria/.test(inline[0][2]) && /function startRenameCategoria/.test(inline[0][2]));
 check('la app mapea documento -> nombre + categoría', /function findComercio/.test(inline[0][2]) && /const conocido = findComercio\(state\.documento\)/.test(inline[0][2]) && /documento: state\.documento/.test(inline[0][2]));
 check('la app valida la categoría del mapeo', /APP_CONFIG\.CATEGORIAS\.indexOf\(conocido\.categoria\)/.test(inline[0][2]));

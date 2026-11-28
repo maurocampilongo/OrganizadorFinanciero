@@ -220,6 +220,22 @@ global.SpreadsheetApp = {
   flush: () => {}
 };
 
+const mailState = { threads: [], fail: false };
+global.GmailApp = {
+  getInboxUnreadCount: () => { if (mailState.fail) throw new Error('no auth'); return 0; },
+  search: () => { if (mailState.fail) throw new Error('no auth'); return mailState.threads; }
+};
+
+function makeMail(from, subject, body, date) {
+  return {
+    getFrom: () => from,
+    getSubject: () => subject,
+    getPlainBody: () => body,
+    getDate: () => date || new Date('2026-11-20T12:00:00-03:00')
+  };
+}
+function makeThread(messages) { return { getMessages: () => messages }; }
+
 global.LockService = {
   getScriptLock: () => ({ tryLock: () => lockAvailable, releaseLock: () => {} })
 };
@@ -1306,6 +1322,67 @@ check('las acciones de comercios exigen token', () => {
   tokeninfoResponse = { code: 400, body: '{}' };
   const res = post({ action: 'saveComercio', idToken: makeToken(validClaims()), documento: '20123456', nombre: 'Farmacia', categoria: 'Salud' });
   assert.strictEqual(res.json.error, 'AUTH');
+});
+
+say('\n== Avisos por mail (diagnóstico) ==');
+
+check('mailQuery_ agrega la ventana si falta', () => {
+  store.delete('MAIL_QUERY');
+  assert.strictEqual(mailQuery_(15), 'newer_than:15d ' + CONFIG.MAIL_QUERY);
+  assert.ok(mailQuery_().indexOf('newer_than:') === 0, mailQuery_());
+  store.set('MAIL_QUERY', 'newer_than:30d from:banco.com');
+  assert.strictEqual(mailQuery_(7), 'newer_than:30d from:banco.com');
+  store.delete('MAIL_QUERY');
+});
+
+check('maskMailBody_ tapa tarjetas y CBU', () => {
+  const body = 'Compra 4509 1234 5678 9012 por $ 12.345,67 CBU 0000003100012345678901 fin';
+  const masked = maskMailBody_(body, 400);
+  assert.ok(masked.indexOf('4509') === -1, masked);
+  assert.ok(masked.indexOf('0000003100012345678901') === -1, masked);
+  assert.ok(masked.indexOf('12.345,67') > -1, masked);
+});
+
+check('mailLooksLikeExpense_ reconoce remitentes y asuntos', () => {
+  assert.strictEqual(mailLooksLikeExpense_('Uber <no-reply@uber.com>', 'Tu viaje', ''), 'uber');
+  assert.strictEqual(mailLooksLikeExpense_('avisos@banco.com', 'Consumo con tu tarjeta', ''), 'banco');
+  assert.strictEqual(mailLooksLikeExpense_('news@tienda.com', 'Ofertas de la semana', 'sin importes'), '');
+});
+
+check('diagMails informa remitentes, muestras y problemas', () => {
+  mailState.fail = false;
+  mailState.threads = [
+    makeThread([makeMail('Uber <no-reply@uber.com>', 'Tu viaje del viernes', 'Total $ 3.450,00 con tarjeta 4509 1234 5678 9012')]),
+    makeThread([makeMail('avisos@banco.com', 'Consumo', 'Compraste $ 12.345,67 en COTO')]),
+    makeThread([makeMail('news@tienda.com', 'Newsletter', 'Ofertas sin importes')])
+  ];
+  const out = diagMails();
+  assert.ok(out.indexOf('Mails analizados: 3') > -1, out);
+  assert.ok(out.indexOf('con importe: 2') > -1, out);
+  assert.ok(out.indexOf('uber.com: 1') > -1, out);
+  assert.ok(out.indexOf('banco.com: 1') > -1, out);
+  assert.ok(out.indexOf('4509') === -1, 'no debe mostrar la tarjeta');
+  assert.ok(out.indexOf('RESULTADO: ok') > -1, out);
+});
+
+check('diagMails explica cuando falta el permiso de Gmail', () => {
+  mailState.fail = true;
+  const out = diagMails();
+  assert.ok(out.indexOf('Gmail: FALLA') > -1, out);
+  assert.ok(out.indexOf('RESULTADO: revisar') > -1, out);
+  mailState.fail = false;
+  mailState.threads = [];
+});
+
+check('diagMails(true) prueba la extracción con IA', () => {
+  resetCounters();
+  mailState.threads = [makeThread([makeMail('Uber <no-reply@uber.com>', 'Tu viaje', 'Total $ 3.450,00')])];
+  geminiQueue = [geminiWith({ fecha: '2026-11-19', concepto: 'Uber', monto: 3450, categoria: 'Transporte', persona: 'Mauro' })];
+  const out = diagMails(true);
+  assert.ok(out.indexOf('Prueba de extracción con IA') > -1, out);
+  assert.ok(out.indexOf('Uber') > -1 && out.indexOf('3450') > -1, out);
+  assert.ok(out.indexOf('Transporte') > -1, out);
+  mailState.threads = [];
 });
 
 say('\n== Auditoría y diagnóstico ==');
