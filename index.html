@@ -205,6 +205,8 @@
     .section-actions .ghost { min-height: 32px; padding: 4px 10px; font-size: 0.76rem; }
     .chip.is-editing { background: rgba(245, 179, 1, 0.14); border-color: rgba(245, 179, 1, 0.5); color: #ffd76a; }
     .recent .r-edit { background: transparent; border: 0; color: var(--muted); font-size: 1rem; padding: 8px 8px; cursor: pointer; border-radius: 8px; }
+    .recent .r-doc { color: var(--muted); font-size: 0.72rem; min-width: 92px; font-variant-numeric: tabular-nums; }
+    .recent .r-cat { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
 
     .date-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; gap: 8px; align-items: stretch; }
     .step {
@@ -301,6 +303,9 @@
             <div class="summary-cats" id="summary-cats"></div>
             <h3 class="summary-h3">Últimos gastos</h3>
             <ul class="recent" id="recent-list"></ul>
+            <h3 class="summary-h3">Comercios conocidos</h3>
+            <p class="recent-empty" id="comercios-hint">Al guardar un ticket con CUIT/CUIL/DNI se memoriza el nombre y la categoría.</p>
+            <ul class="recent" id="comercios-list"></ul>
           </div>
         </section>
 
@@ -335,6 +340,7 @@
             <h2 class="section-title">Detalle del gasto</h2>
             <div class="section-actions">
               <button type="button" class="ghost" id="btn-cancel-edit" hidden>Cancelar</button>
+              <span class="chip" id="doc-chip" hidden></span>
               <span class="chip" id="form-mode">Carga manual</span>
             </div>
           </div>
@@ -408,7 +414,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.12.0</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.13.0</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -436,7 +442,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.12.0';
+    const VERSION = '1.13.0';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -459,6 +465,8 @@
       actionDone: false,
       sharedDone: false,
       updatePending: false,
+      comercios: [],
+      documento: '',
       editing: null,
       fromTicket: false
     };
@@ -561,6 +569,41 @@
      * Mensajes en pantalla
      * ==================================================================== */
 
+    /** Deja solo dígitos del CUIT/CUIL/DNI (7 a 11). '' si no sirve. */
+    function normalizeDoc(value) {
+      const digits = String(value === null || value === undefined ? '' : value).replace(/\D+/g, '');
+      return digits.length >= 7 && digits.length <= 11 ? digits : '';
+    }
+
+    /** 30712345671 -> 30-71234567-1 · 20123456 -> 20.123.456 (solo para mostrar). */
+    function formatDoc(value) {
+      const digits = String(value === null || value === undefined ? '' : value).replace(/\D+/g, '');
+      if (digits.length === 11) return digits.slice(0, 2) + '-' + digits.slice(2, 10) + '-' + digits.slice(10);
+      if (digits.length === 8) return digits.slice(0, 2) + '.' + digits.slice(2, 5) + '.' + digits.slice(5);
+      if (digits.length === 7) return digits.slice(0, 1) + '.' + digits.slice(1, 4) + '.' + digits.slice(4);
+      return digits;
+    }
+
+    /** Mapeo guardado para ese CUIT/CUIL/DNI (o null). */
+    function findComercio(documento) {
+      const doc = normalizeDoc(documento);
+      if (!doc) return null;
+      return state.comercios.find((item) => item.documento === doc) || null;
+    }
+
+    /** Chip con el documento del ticket que se está cargando. */
+    function syncDocChip() {
+      const chip = $('doc-chip');
+      if (!chip) return;
+      if (!state.documento) {
+        chip.hidden = true;
+        chip.textContent = '';
+        return;
+      }
+      chip.textContent = (state.documento.length === 11 ? 'CUIT ' : 'DNI ') + formatDoc(state.documento);
+      chip.hidden = false;
+    }
+
     function setStatus(element, message, kind) {
       if (!element) return;
       element.textContent = message || '';
@@ -621,6 +664,9 @@
       state.exp = 0;
       state.email = '';
       state.editing = null;
+      state.comercios = [];
+      state.documento = '';
+      syncDocChip();
       if (state.expiryTimer) {
         clearTimeout(state.expiryTimer);
         state.expiryTimer = null;
@@ -911,6 +957,8 @@
     function clearPhoto() {
       state.image = null;
       state.readDone = false;
+      state.documento = '';
+      syncDocChip();
       hideThumbnail();
       syncPhotoButtons();
       setFormMode(false);
@@ -1024,9 +1072,25 @@
         persona.classList.add('autofilled');
       }
 
+      // Mapeo CUIT/CUIL/DNI -> alias y categoría (Comercios conocidos).
+      state.documento = normalizeDoc(source.documento);
+      syncDocChip();
+      const conocido = findComercio(state.documento);
+      if (conocido) {
+        if (conocido.nombre) {
+          concepto.value = String(conocido.nombre).slice(0, 120);
+          concepto.classList.add('autofilled');
+        }
+        if (APP_CONFIG.CATEGORIAS.indexOf(conocido.categoria) > -1) {
+          categoria.value = conocido.categoria;
+          categoria.classList.add('autofilled');
+        }
+      }
+
       const notes = Array.isArray(warnings) && warnings.length ? ' ' + warnings.join(' ') : '';
+      const mappingNote = conocido ? ' Comercio conocido: ' + conocido.nombre + ' (' + conocido.categoria + ').' : '';
       const banner = $('review-banner');
-      banner.textContent = 'Revisá y corregí los datos extraídos antes de guardar.' + notes;
+      banner.textContent = 'Revisá y corregí los datos extraídos antes de guardar.' + mappingNote + notes;
       banner.hidden = false;
 
       setFormMode(true);
@@ -1046,7 +1110,8 @@
         monto: parseMonto($('monto').value),
         categoria: $('categoria').value,
         persona: $('persona').value,
-        compartido: $('compartido').checked
+        compartido: $('compartido').checked,
+        documento: state.documento
       };
     }
 
@@ -1182,8 +1247,14 @@
           syncFormMode();
           setFormStatus('Gasto actualizado ✔ (fila ' + result.row + ')', 'ok');
         } else {
-          setFormStatus('Guardado ✔' + (result.row ? ' (fila ' + result.row + ')' : ''), 'ok');
+          const memorizado = result.comercio && result.comercio.nuevo ? result.comercio : null;
+          setFormStatus(
+            'Guardado ✔' + (result.row ? ' (fila ' + result.row + ')' : '') +
+              (memorizado ? ' · Comercio memorizado: ' + memorizado.nombre : ''),
+            'ok'
+          );
           showUndo(result.row, data);
+          if (memorizado) rememberComercio(memorizado);
         }
 
         loadSummary();
@@ -1210,6 +1281,8 @@
         row: Number(item.row),
         original: { fecha: item.fecha, concepto: item.concepto, monto: item.monto }
       };
+      state.documento = '';
+      syncDocChip();
 
       $('fecha').value = item.fecha;
       $('concepto').value = item.concepto;
@@ -1610,6 +1683,12 @@
         handleCredential: handleCredential,
         forceUpdate: forceUpdate,
         cleanVersionParam: cleanVersionParam,
+        renderComercios: renderComercios,
+        rememberComercio: rememberComercio,
+        forgetComercio: forgetComercio,
+        findComercio: findComercio,
+        normalizeDoc: normalizeDoc,
+        formatDoc: formatDoc,
         logout: logout
       };
     }
@@ -1667,6 +1746,88 @@
         }).format(amount);
       } catch (err) {
         return '$ ' + amount.toFixed(2);
+      }
+    }
+
+    /* ======================================================================
+     * Comercios memorizados (CUIT/CUIL/DNI -> nombre y categoría)
+     * ==================================================================== */
+
+    /** Normaliza lo que viene del backend y descarta filas incompletas. */
+    function sanitizeComercios(list) {
+      if (!Array.isArray(list)) return [];
+      const out = [];
+      list.forEach((item) => {
+        const documento = normalizeDoc(item && item.documento);
+        const nombre = String((item && item.nombre) || '').trim().slice(0, 120);
+        if (!documento || !nombre) return;
+        if (out.some((c) => c.documento === documento)) return;
+        out.push({ documento: documento, nombre: nombre, categoria: String((item && item.categoria) || 'Otros') });
+      });
+      return out;
+    }
+
+    function renderComercios() {
+      const list = $('comercios-list');
+      const hint = $('comercios-hint');
+      if (!list || !hint) return;
+
+      list.replaceChildren();
+      const items = state.comercios.slice().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+      hint.hidden = items.length > 0;
+      if (!items.length) return;
+
+      items.forEach((item) => {
+        const li = document.createElement('li');
+        const doc = document.createElement('span');
+        doc.className = 'r-doc';
+        doc.textContent = formatDoc(item.documento);
+        const name = document.createElement('span');
+        name.className = 'r-concept';
+        name.textContent = item.nombre;
+        const categoria = document.createElement('span');
+        categoria.className = 'r-cat';
+        categoria.textContent = item.categoria;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'r-del';
+        remove.setAttribute('aria-label', 'Olvidar ' + item.nombre);
+        remove.textContent = '🗑';
+        remove.addEventListener('click', () => forgetComercio(item));
+        li.appendChild(doc);
+        li.appendChild(name);
+        li.appendChild(categoria);
+        li.appendChild(remove);
+        list.appendChild(li);
+      });
+    }
+
+    /** Alta/actualización local después de guardar un gasto (sin otro request). */
+    function rememberComercio(comercio) {
+      const documento = normalizeDoc(comercio && comercio.documento);
+      const nombre = String((comercio && comercio.nombre) || '').trim().slice(0, 120);
+      if (!documento || !nombre) return;
+      state.comercios = state.comercios.filter((item) => item.documento !== documento);
+      state.comercios.push({ documento: documento, nombre: nombre, categoria: String(comercio.categoria || 'Otros') });
+      renderComercios();
+    }
+
+    /** Borra el mapeo: la próxima vez se vuelve a aprender del ticket. */
+    async function forgetComercio(item) {
+      if (!item || !item.documento) return;
+      if (!state.token) {
+        setFormStatus('Iniciá sesión para borrar comercios.', 'error');
+        return;
+      }
+      try {
+        const data = await api('deleteComercio', { documento: item.documento }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.comercios = Array.isArray(data && data.comercios)
+          ? sanitizeComercios(data.comercios)
+          : state.comercios.filter((c) => c.documento !== item.documento);
+        renderComercios();
+        setFormStatus('Listo: “' + item.nombre + '” se vuelve a aprender con el próximo ticket.', 'ok');
+      } catch (err) {
+        setFormStatus('No pudimos borrar el comercio. ' + (err && err.message ? err.message : 'Reintentá.'), 'error');
       }
     }
 
@@ -1752,6 +1913,7 @@
       try {
         const data = await api('summary', {}, APP_CONFIG.FETCH_TIMEOUT_MS);
         renderSummary(data);
+        renderComercios();
         $('summary-card').hidden = false;
       } catch (err) {
         // El resumen es informativo: nunca bloquea la carga de gastos.
@@ -1808,6 +1970,8 @@
         const categories = Array.isArray(data.categories) ? data.categories.filter(Boolean) : [];
         const people = Array.isArray(data.people) ? data.people.filter(Boolean) : [];
         if (categories.length) applyLists(categories, people);
+        state.comercios = sanitizeComercios(data.comercios);
+        renderComercios();
       } catch (err) {
         // Si el backend no soporta meta, quedan las listas locales del APP_CONFIG.
       }
