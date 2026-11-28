@@ -414,7 +414,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.13.0</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.13.1</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -442,7 +442,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.13.0';
+    const VERSION = '1.13.1';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -466,6 +466,7 @@
       sharedDone: false,
       updatePending: false,
       comercios: [],
+      comerciosPending: [],
       documento: '',
       editing: null,
       fromTicket: false
@@ -665,6 +666,7 @@
       state.email = '';
       state.editing = null;
       state.comercios = [];
+      state.comerciosPending = [];
       state.documento = '';
       syncDocChip();
       if (state.expiryTimer) {
@@ -1767,6 +1769,22 @@
       return out;
     }
 
+    /**
+     * Lista final de mapeos: los del backend + los aprendidos en esta sesión.
+     * Un `meta` que salió antes del guardado no debe borrar lo recién aprendido.
+     */
+    function mergeComercios(list) {
+      const server = sanitizeComercios(list);
+      state.comerciosPending = state.comerciosPending.filter(
+        (item) => !server.some((c) => c.documento === item.documento)
+      );
+      const merged = server.slice();
+      state.comerciosPending.forEach((item) => {
+        if (!merged.some((c) => c.documento === item.documento)) merged.push(item);
+      });
+      return merged;
+    }
+
     function renderComercios() {
       const list = $('comercios-list');
       const hint = $('comercios-hint');
@@ -1807,8 +1825,11 @@
       const documento = normalizeDoc(comercio && comercio.documento);
       const nombre = String((comercio && comercio.nombre) || '').trim().slice(0, 120);
       if (!documento || !nombre) return;
-      state.comercios = state.comercios.filter((item) => item.documento !== documento);
-      state.comercios.push({ documento: documento, nombre: nombre, categoria: String(comercio.categoria || 'Otros') });
+      const item = { documento: documento, nombre: nombre, categoria: String(comercio.categoria || 'Otros') };
+      state.comercios = state.comercios.filter((c) => c.documento !== documento);
+      state.comercios.push(item);
+      state.comerciosPending = state.comerciosPending.filter((c) => c.documento !== documento);
+      state.comerciosPending.push(item);
       renderComercios();
     }
 
@@ -1821,8 +1842,9 @@
       }
       try {
         const data = await api('deleteComercio', { documento: item.documento }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.comerciosPending = state.comerciosPending.filter((c) => c.documento !== item.documento);
         state.comercios = Array.isArray(data && data.comercios)
-          ? sanitizeComercios(data.comercios)
+          ? mergeComercios(data.comercios)
           : state.comercios.filter((c) => c.documento !== item.documento);
         renderComercios();
         setFormStatus('Listo: “' + item.nombre + '” se vuelve a aprender con el próximo ticket.', 'ok');
@@ -1970,7 +1992,7 @@
         const categories = Array.isArray(data.categories) ? data.categories.filter(Boolean) : [];
         const people = Array.isArray(data.people) ? data.people.filter(Boolean) : [];
         if (categories.length) applyLists(categories, people);
-        state.comercios = sanitizeComercios(data.comercios);
+        state.comercios = mergeComercios(data.comercios);
         renderComercios();
       } catch (err) {
         // Si el backend no soporta meta, quedan las listas locales del APP_CONFIG.
