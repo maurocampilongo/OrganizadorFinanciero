@@ -501,6 +501,18 @@ const SIGN_IN = `(() => {
     check('el comercio aprendido entra a la lista', learn.list.indexOf('Farmacia') > -1, JSON.stringify(learn.list));
     check('al guardar se limpia el chip del documento', learn.chipHidden === true);
 
+    const staleMeta = await cdp.eval(`(async () => {
+      window.__meta = {
+        ok: true,
+        categories: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros'],
+        people: ['Mauro', 'Anto'],
+        comercios: [{ documento: '30712345671', nombre: 'Coto', categoria: 'Supermercado' }]
+      };
+      await __OF__.loadMeta();
+      return Array.from(document.querySelectorAll('#comercios-list .r-concept')).map((el) => el.textContent);
+    })()`);
+    check('un meta viejo no borra el comercio recién aprendido', staleMeta.indexOf('Farmacia') > -1 && staleMeta.indexOf('Coto') > -1, JSON.stringify(staleMeta));
+
     const forget = await cdp.eval(`(async () => {
       window.__responses.push({
         ok: true,
