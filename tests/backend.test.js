@@ -235,12 +235,14 @@ global.GmailApp = {
   search: () => { if (mailState.fail) throw new Error('no auth'); return mailState.threads; }
 };
 
-function makeMail(from, subject, body, date) {
+function makeMail(from, subject, body, date, id) {
   return {
     getFrom: () => from,
     getSubject: () => subject,
     getPlainBody: () => body,
-    getDate: () => date || new Date('2026-11-20T12:00:00-03:00')
+    getDate: () => date || new Date('2026-11-20T12:00:00-03:00'),
+    getHeader: (name) => (String(name).toLowerCase() === 'message-id' ? '<' + (id || 'msg') + '@mail>' : ''),
+    getId: () => id || 'msg'
   };
 }
 function makeThread(messages) { return { getMessages: () => messages }; }
@@ -1335,12 +1337,18 @@ check('las acciones de comercios exigen token', () => {
 
 say('\n== Avisos por mail (diagnóstico) ==');
 
-check('mailQuery_ agrega la ventana si falta', () => {
+check('mailQuery_ arma ventana + filtros (y respeta MAIL_QUERY)', () => {
   store.delete('MAIL_QUERY');
-  assert.strictEqual(mailQuery_(15), 'newer_than:15d ' + CONFIG.MAIL_QUERY);
-  assert.ok(mailQuery_().indexOf('newer_than:') === 0, mailQuery_());
+  const base = mailQuery_(15);
+  assert.ok(base.indexOf('newer_than:15d -in:spam -in:trash (') === 0, base);
+  assert.ok(base.indexOf('subject:"Movimiento Galicia"') > -1, base);
+  assert.ok(base.indexOf('from:pedidosya.com') > -1, base);
+
   store.set('MAIL_QUERY', 'newer_than:30d from:banco.com');
   assert.strictEqual(mailQuery_(7), 'newer_than:30d from:banco.com');
+
+  store.set('MAIL_QUERY', 'from:banco.com');
+  assert.strictEqual(mailQuery_(3), 'newer_than:3d -in:spam -in:trash (from:banco.com)');
   store.delete('MAIL_QUERY');
 });
 
@@ -1405,6 +1413,49 @@ check('diagMails(true) prueba la extracción con IA', () => {
   assert.ok(out.indexOf('Uber') > -1 && out.indexOf('3450') > -1, out);
   assert.ok(out.indexOf('Transporte') > -1, out);
   mailState.threads = [];
+});
+
+check('procesarMails deja pendientes/ignorados y no duplica', () => {
+  const i = spreadsheets.findIndex((s) => s.name === CONFIG.PENDIENTES_SHEET);
+  if (i > 0) spreadsheets.splice(i, 1);
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  mailState.threads = [
+    makeThread([makeMail('campilongomauro@gmail.com', 'Movimiento Galicia Pagaste: $46.000', 'A TIENDA DE CAFE con tu Visa Débito 3115 a las 12:43', null, 'aaa')]),
+    makeThread([makeMail('campilongomauro@gmail.com', 'Movimiento Galicia ¡Recibiste plata!', 'Campilongo Mauro te envió: $600.000', null, 'bbb')])
+  ];
+  geminiQueue = [
+    geminiWith({ fecha: '2026-11-28', concepto: 'Tienda de Café', monto: 46000, categoria: 'Salidas', persona: 'Mauro' }),
+    geminiWith({ fecha: '2026-11-28', concepto: 'No es un gasto', monto: 0, categoria: 'Otros', persona: 'Mauro' })
+  ];
+
+  const res = procesarMails();
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(res.pendientes, 1, JSON.stringify(res));
+  assert.strictEqual(res.ignorados, 1, JSON.stringify(res));
+
+  const sheet = fakeSpreadsheet.getSheetByName(CONFIG.PENDIENTES_SHEET);
+  assert.ok(sheet, 'debería crear la hoja Pendientes');
+  assert.strictEqual(sheet.getLastRow(), 3);
+  assert.strictEqual(sheet.getCell(2, 9), 'pendiente');
+  assert.strictEqual(sheet.getCell(2, 3), 46000);
+  assert.strictEqual(sheet.getCell(3, 9), 'ignorado');
+
+  const otra = procesarMails();
+  assert.strictEqual(otra.repetidos, 2, JSON.stringify(otra));
+  assert.strictEqual(sheet.getLastRow(), 3, 'no debe duplicar');
+
+  mailState.threads = [];
+});
+
+check('procesarMails explica si Gmail no está autorizado', () => {
+  mailState.fail = true;
+  const res = procesarMails();
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.error, 'GMAIL');
+  mailState.fail = false;
 });
 
 say('\n== Auditoría y diagnóstico ==');

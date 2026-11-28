@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.13.1';
+var VERSION = '1.14.0';
 
 /**
  * Valores de referencia.
@@ -83,8 +83,21 @@ var CONFIG = {
   MAIL_LOOKBACK_DAYS: 7,
   MAIL_MAX_PER_RUN: 25,
   MAIL_SAMPLE_CHARS: 700,
-  // Filtros extra: la ventana (newer_than:Nd) la agrega mailQuery_.
-  MAIL_QUERY: '-in:spam -in:trash',
+  // Patrones de Gmail que sí son avisos de gasto. Se pueden pisar enteros con
+  // la Propiedad del script MAIL_QUERY.
+  MAIL_FILTROS: [
+    'subject:"Movimiento Galicia"',
+    'from:pedidosya.com',
+    'from:uber.com',
+    'from:mercadopago.com',
+    'from:rappi.com',
+    'from:naranja.com',
+    'from:brubank.com',
+    'from:uala.com.ar',
+    'from:cuenta-dni.com.ar'
+  ],
+  PENDIENTES_SHEET: 'Pendientes',
+  PENDIENTES_HEADERS: ['Fecha', 'Concepto', 'Monto', 'Categoría', 'Quién', 'Documento', 'Origen', 'MailId', 'Estado', 'Recibido'],
   MAIL_MAX_TEXTO: 4000,
   // Sólo para orientar el diagnóstico (no filtra: la IA decide qué es un gasto).
   MAIL_REMITENTES: [
@@ -2247,10 +2260,12 @@ function scriptOwnerEmail_() {
 
 /** Búsqueda de Gmail. Se puede pisar con la Propiedad del script MAIL_QUERY. */
 function mailQuery_(dias) {
-  var base = ensureString_(setting_('MAIL_QUERY')) || CONFIG.MAIL_QUERY;
-  if (base.indexOf('newer_than:') > -1) return base;
   var ventana = Number(dias) > 0 ? Number(dias) : CONFIG.MAIL_LOOKBACK_DAYS;
-  return 'newer_than:' + ventana + 'd ' + base;
+  var base = ensureString_(setting_('MAIL_QUERY'));
+  if (base.indexOf('newer_than:') > -1) return base;
+
+  var filtros = base || (CONFIG.MAIL_FILTROS || []).join(' OR ');
+  return 'newer_than:' + ventana + 'd -in:spam -in:trash' + (filtros ? ' (' + filtros + ')' : '');
 }
 
 function ensureString_(value) {
@@ -2307,9 +2322,12 @@ function buildMailPrompt_() {
     'El texto es un mail o una notificación. Extraé el gasto y devolvé SOLO el JSON solicitado.',
     '',
     'Reglas:',
-    '- Si el aviso NO es un gasto (acreditación, resumen sin importe, publicidad, aviso de seguridad o de vencimiento), usá concepto "No es un gasto" y monto 0.',
+    '- El importe puede estar en el asunto (ej.: "Movimiento Galicia Pagaste: $46.000").',
+    '- Si dice "Pagaste", "Consumo", "Débito" o "Compraste", ES un gasto.',
+    '- Si dice "Recibiste plata", "te envió", "acreditación", "reintegro" o "transferencia a tu favor", NO es un gasto.',
+    '- Si el aviso NO es un gasto (resumen sin importe, publicidad, aviso de seguridad o de vencimiento), usá concepto "No es un gasto" y monto 0.',
     '- fecha: fecha de la operación en formato YYYY-MM-DD. Si no figura, usá ' + todayIso_() + '.',
-    '- concepto: comercio o motivo, corto y legible (máx. 60 caracteres). Si dice "PEDIDOSYA*LA PASA", usá "PedidosYa". Sin números de tarjeta, cupón ni operación.',
+    '- concepto: comercio o motivo, corto y legible (máx. 60 caracteres). Ej.: "A TIENDA DE CAFE" → "Tienda de Café"; "PEDIDOSYA*LA PASA" → "PedidosYa". Sin números de tarjeta, cupón ni operación.',
     '- monto: total cobrado en pesos, como número con punto decimal y sin separador de miles. Si hay propina o cuotas, usá el total.',
     '- categoria: exactamente una de: ' + readCategorias_().join(', ') + '.',
     '- persona: exactamente una de: ' + CONFIG.PEOPLE.join(', ') + '. Si no se puede determinar, usá "' + CONFIG.PEOPLE[0] + '".',
@@ -2446,4 +2464,150 @@ function diagMails(conIA) {
 
   console.log(lines.join('\n'));
   return lines.join('\n');
+}
+
+/** Hoja "Pendientes": avisos ya interpretados, esperando confirmación. */
+function getPendientesSheet_() {
+  var spreadsheet = getSpreadsheet_();
+  var sheet = spreadsheet.getSheetByName(CONFIG.PENDIENTES_SHEET);
+  var created = false;
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(CONFIG.PENDIENTES_SHEET);
+    created = true;
+  }
+  if (created || sheet.getLastRow() === 0) {
+    var headers = CONFIG.PENDIENTES_HEADERS;
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#0f1720').setFontColor('#f5b301');
+    sheet.getRange('A2:' + columnLetter_(headers.length)).setNumberFormat('@');
+    sheet.setFrozenRows(1);
+    [100, 200, 100, 120, 100, 130, 220, 220, 100, 140].forEach(function (width, i) {
+      if (width) sheet.setColumnWidth(i + 1, width);
+    });
+  }
+  return sheet;
+}
+
+/** Ids de mail ya procesados (para no duplicar). */
+function readMailIds_(sheet) {
+  var seen = {};
+  var last = sheet.getLastRow();
+  if (last < 2) return seen;
+  var col = CONFIG.PENDIENTES_HEADERS.indexOf('MailId') + 1;
+  var values = sheet.getRange(2, col, last - 1, 1).getValues();
+  values.forEach(function (row) {
+    var id = ensureString_(row[0]);
+    if (id) seen[id] = true;
+  });
+  return seen;
+}
+
+/**
+ * Lee los avisos nuevos, los interpreta con IA y los deja en "Pendientes".
+ *   procesarMails()      -> hasta MAIL_MAX_PER_RUN avisos
+ *   procesarMails(50)    -> hasta 50
+ * Devuelve un resumen; se puede correr a mano o desde un disparador cada 10 min.
+ */
+function procesarMails(max) {
+  var resumen = { ok: true, revisados: 0, pendientes: 0, ignorados: 0, repetidos: 0, errores: [] };
+  var tope = Number(max) > 0 ? Number(max) : CONFIG.MAIL_MAX_PER_RUN;
+
+  var threads = [];
+  try {
+    threads = GmailApp.search(mailQuery_(), 0, tope);
+  } catch (err) {
+    return { ok: false, error: 'GMAIL', message: 'No pudimos leer Gmail: ' + shortError_(err) };
+  }
+
+  var sheet = getPendientesSheet_();
+  var yaVistos = readMailIds_(sheet);
+  var filas = [];
+
+  threads.forEach(function (thread) {
+    var messages = [];
+    try { messages = thread.getMessages() || []; } catch (err) { messages = []; }
+    if (!messages.length) return;
+
+    var message = messages[messages.length - 1];
+    var mailId = '';
+    try { mailId = ensureString_(message.getHeader('Message-ID')); } catch (err) { mailId = ''; }
+    if (!mailId) {
+      try { mailId = 'id:' + message.getId(); } catch (err) { mailId = ''; }
+    }
+    if (!mailId) return;
+    if (yaVistos[mailId]) { resumen.repetidos++; return; }
+
+    resumen.revisados++;
+    var result = geminiExtractText_(mailToText_(message));
+    if (!result.ok) {
+      resumen.errores.push(shortError_(result.message));
+      return;
+    }
+
+    var norm = normalizeExtraction_(result.data);
+    var d = norm.data;
+    var esGasto = d.monto > 0 && normalizeKey_(d.concepto) !== 'no es un gasto';
+    var origen = '';
+    try { origen = ensureString_(message.getSubject()).slice(0, 120); } catch (err) { origen = ''; }
+
+    yaVistos[mailId] = true;
+    if (!esGasto) { resumen.ignorados++; }
+    else { resumen.pendientes++; }
+
+    filas.push([
+      sanitizeCell_(d.fecha),
+      d.concepto,
+      d.monto,
+      sanitizeCell_(d.categoria),
+      sanitizeCell_(d.persona),
+      sanitizeCell_(d.documento),
+      sanitizeCell_(origen),
+      sanitizeCell_(mailId),
+      esGasto ? 'pendiente' : 'ignorado',
+      sanitizeCell_(timestamp_())
+    ]);
+  });
+
+  if (filas.length) {
+    var startRow = sheet.getLastRow() + 1;
+    var range = sheet.getRange(startRow, 1, filas.length, CONFIG.PENDIENTES_HEADERS.length);
+    range.setNumberFormats(filas.map(function () {
+      return CONFIG.PENDIENTES_HEADERS.map(function (header) {
+        if (header === 'Monto') return '#,##0.00';
+        return '@';
+      });
+    }));
+    range.setValues(filas);
+    SpreadsheetApp.flush();
+  }
+
+  var lines = [
+    '== procesarMails ==',
+    'Búsqueda: ' + mailQuery_(),
+    'Revisados: ' + resumen.revisados + ' · nuevos pendientes: ' + resumen.pendientes +
+      ' · ignorados: ' + resumen.ignorados + ' · ya procesados: ' + resumen.repetidos
+  ];
+  if (resumen.errores.length) lines.push('Errores: ' + resumen.errores.join(' | '));
+  lines.push('RESULTADO: ' + ((resumen.errores.length || !resumen.ok) ? 'revisar' : 'ok'));
+  console.log(lines.join('\n'));
+  resumen.texto = lines.join('\n');
+  return resumen;
+}
+
+/** Crea (o repara) el disparador cada 10 minutos. Correr una vez. */
+function instalarTriggerMails() {
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === 'procesarMails') ScriptApp.deleteTrigger(trigger);
+  });
+  ScriptApp.newTrigger('procesarMails').timeBased().everyMinutes(10).create();
+  return 'Listo: procesarMails() va a correr cada 10 minutos.';
+}
+
+/** Saca el disparador automático. */
+function quitarTriggerMails() {
+  var borrados = 0;
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === 'procesarMails') { ScriptApp.deleteTrigger(trigger); borrados++; }
+  });
+  return 'Disparadores borrados: ' + borrados;
 }

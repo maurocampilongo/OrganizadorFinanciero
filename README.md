@@ -371,8 +371,22 @@ banco, tarjeta) y cargarlos solos. Primer paso, el **diagnóstico**:
    muestras del texto (con tarjetas y CBU tapados).
 
 Opcional: **`diagMails(true)`** prueba además la extracción con IA en 3 avisos
-(consume 3 requests de Gemini). La búsqueda se ajusta con la Propiedad del script
-`MAIL_QUERY` (por ejemplo `newer_than:30d from:banco.com`).
+(consume 3 requests de Gemini). La búsqueda se ajusta con `CONFIG.MAIL_FILTROS` o,
+para pisarla entera, con la Propiedad del script `MAIL_QUERY`.
+
+Ya con el permiso concedido:
+
+| Función | Qué hace |
+|---|---|
+| `diagMails()` | remitentes, asuntos y 5 muestras (sin IA) |
+| `diagMails(true)` | además prueba la lectura con IA en 3 avisos |
+| `procesarMails()` | interpreta los avisos nuevos y los deja en la hoja **`Pendientes`** (`pendiente` / `ignorado`); no repite mails |
+| `instalarTriggerMails()` | corre `procesarMails()` cada 10 minutos |
+| `quitarTriggerMails()` | saca ese disparador |
+
+Los avisos de *ingreso* (“Recibiste plata”, acreditaciones, reintegros) se marcan como
+`ignorado`, igual que las publicidades. La confirmación de los `pendiente` se hace
+desde la app.
 
 > El permiso de Gmail pide acceso al correo de la cuenta dueña del script. Se usa
 > solo para leer estos avisos y no se guarda el cuerpo de los mails.
