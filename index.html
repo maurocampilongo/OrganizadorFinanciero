@@ -207,6 +207,13 @@
     .recent .r-edit { background: transparent; border: 0; color: var(--muted); font-size: 1rem; padding: 8px 8px; cursor: pointer; border-radius: 8px; }
     .recent .r-doc { color: var(--muted); font-size: 0.72rem; min-width: 92px; font-variant-numeric: tabular-nums; }
     .recent .r-cat { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+    .cat-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
+    .cat-add input {
+      flex: 1 1 130px; min-width: 0; min-height: 44px; padding: 8px 10px;
+      border-radius: 10px; border: 1px solid var(--line); background: var(--card-2);
+      color: var(--text); font: inherit; font-size: 1rem;
+    }
+    .cat-add input:focus { outline: 2px solid rgba(245, 179, 1, 0.45); outline-offset: 1px; }
 
     .date-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; gap: 8px; align-items: stretch; }
     .step {
@@ -306,6 +313,14 @@
             <h3 class="summary-h3">Comercios conocidos</h3>
             <p class="recent-empty" id="comercios-hint">Al guardar un ticket con CUIT/CUIL/DNI se memoriza el nombre y la categoría.</p>
             <ul class="recent" id="comercios-list"></ul>
+            <h3 class="summary-h3">Categorías</h3>
+            <div class="cat-add">
+              <input type="text" id="cat-nombre" maxlength="30" placeholder="Nueva categoría" autocomplete="off" aria-label="Nombre de la categoría">
+              <button type="button" class="ghost" id="btn-cat-add">Agregar</button>
+              <button type="button" class="ghost" id="btn-cat-cancel" hidden>Cancelar</button>
+            </div>
+            <p class="recent-empty" id="cat-status" role="status" aria-live="polite"></p>
+            <ul class="recent" id="cat-list"></ul>
           </div>
         </section>
 
@@ -414,7 +429,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.13.2</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.14.0</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -442,7 +457,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.13.2';
+    const VERSION = '1.14.0';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -468,6 +483,7 @@
       reloading: false,
       comercios: [],
       comerciosPending: [],
+      categoriaEditando: '',
       documento: '',
       editing: null,
       fromTicket: false
@@ -1755,6 +1771,10 @@
         fetchPublishedVersion: fetchPublishedVersion,
         cleanVersionParam: cleanVersionParam,
         renderComercios: renderComercios,
+        renderCategorias: renderCategorias,
+        submitCatForm: submitCatForm,
+        deleteCategoria: deleteCategoria,
+        startRenameCategoria: startRenameCategoria,
         rememberComercio: rememberComercio,
         forgetComercio: forgetComercio,
         findComercio: findComercio,
@@ -1818,6 +1838,138 @@
       } catch (err) {
         return '$ ' + amount.toFixed(2);
       }
+    }
+
+    /* ======================================================================
+     * Categorías editables (agregar / renombrar / borrar)
+     * ==================================================================== */
+
+    function setCatStatus(message, kind) {
+      setStatus($('cat-status'), message, kind);
+    }
+
+    function resetCatForm() {
+      state.categoriaEditando = '';
+      const input = $('cat-nombre');
+      input.value = '';
+      input.placeholder = 'Nueva categoría';
+      $('btn-cat-add').textContent = 'Agregar';
+      $('btn-cat-cancel').hidden = true;
+    }
+
+    function startRenameCategoria(nombre) {
+      state.categoriaEditando = nombre;
+      const input = $('cat-nombre');
+      input.value = nombre;
+      input.placeholder = 'Renombrar “' + nombre + '”';
+      $('btn-cat-add').textContent = 'Guardar';
+      $('btn-cat-cancel').hidden = false;
+      setCatStatus('Renombrando “' + nombre + '”: también se actualizan los gastos ya cargados.', 'ok');
+      try { input.focus(); input.select(); } catch (err) { /* ignorado */ }
+    }
+
+    function renderCategorias() {
+      const list = $('cat-list');
+      if (!list) return;
+
+      list.replaceChildren();
+      APP_CONFIG.CATEGORIAS.forEach((nombre) => {
+        const li = document.createElement('li');
+        const label = document.createElement('span');
+        label.className = 'r-concept';
+        label.textContent = nombre;
+
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'r-edit';
+        edit.setAttribute('aria-label', 'Renombrar ' + nombre);
+        edit.textContent = '✏️';
+        edit.addEventListener('click', () => startRenameCategoria(nombre));
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'r-del';
+        remove.setAttribute('aria-label', 'Borrar ' + nombre);
+        remove.textContent = '🗑';
+        remove.addEventListener('click', () => deleteCategoria(nombre));
+
+        li.appendChild(label);
+        li.appendChild(edit);
+        li.appendChild(remove);
+        list.appendChild(li);
+      });
+    }
+
+    async function submitCatForm() {
+      if (!state.token) {
+        setCatStatus('Iniciá sesión para editar las categorías.', 'error');
+        return;
+      }
+      const input = $('cat-nombre');
+      const nombre = input.value.trim();
+      if (nombre.length < 2) {
+        setCatStatus('Escribí un nombre de al menos 2 letras.', 'error');
+        return;
+      }
+
+      const anterior = state.categoriaEditando;
+      const seleccionada = $('categoria').value;
+      $('btn-cat-add').disabled = true;
+      setCatStatus(anterior ? 'Renombrando…' : 'Agregando…');
+
+      try {
+        const payload = anterior ? { nombre: nombre, anterior: anterior } : { nombre: nombre };
+        const data = await api('saveCategoria', payload, APP_CONFIG.FETCH_TIMEOUT_MS);
+        applyLists(Array.isArray(data.categorias) ? data.categorias : APP_CONFIG.CATEGORIAS, APP_CONFIG.PERSONAS);
+        if (data.renombrada && seleccionada === data.anterior) $('categoria').value = data.categoria;
+        renderCategorias();
+        resetCatForm();
+        setCatStatus(
+          data.renombrada
+            ? 'Listo: “' + data.anterior + '” ahora es “' + data.categoria + '”' + (data.migrados ? ' (' + data.migrados + ' gastos actualizados).' : '.')
+            : (data.nueva === false ? '“' + data.categoria + '” ya existía.' : 'Agregada: “' + data.categoria + '”.'),
+          'ok'
+        );
+        loadMeta();
+      } catch (err) {
+        setCatStatus('No pudimos guardar la categoría. ' + (err && err.message ? err.message : 'Reintentá.'), 'error');
+      } finally {
+        $('btn-cat-add').disabled = false;
+      }
+    }
+
+    async function deleteCategoria(nombre) {
+      if (!state.token) {
+        setCatStatus('Iniciá sesión para editar las categorías.', 'error');
+        return;
+      }
+      setCatStatus('Borrando…');
+      try {
+        const data = await api('deleteCategoria', { nombre: nombre }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        applyLists(Array.isArray(data.categorias) ? data.categorias : APP_CONFIG.CATEGORIAS, APP_CONFIG.PERSONAS);
+        renderCategorias();
+        if (state.categoriaEditando === nombre) resetCatForm();
+        setCatStatus(
+          data.deleted
+            ? 'Borrada “' + nombre + '”. Los gastos ya cargados la conservan.'
+            : '“' + nombre + '” ya no estaba.',
+          'ok'
+        );
+        loadMeta();
+      } catch (err) {
+        setCatStatus('No pudimos borrar la categoría. ' + (err && err.message ? err.message : 'Reintentá.'), 'error');
+      }
+    }
+
+    function initCategorias() {
+      $('btn-cat-add').addEventListener('click', submitCatForm);
+      $('btn-cat-cancel').addEventListener('click', () => { resetCatForm(); setCatStatus(''); });
+      $('cat-nombre').addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        submitCatForm();
+      });
+      renderCategorias();
     }
 
     /* ======================================================================
@@ -2063,6 +2215,7 @@
         if (categories.length) applyLists(categories, people);
         state.comercios = mergeComercios(data.comercios);
         renderComercios();
+        renderCategorias();
       } catch (err) {
         // Si el backend no soporta meta, quedan las listas locales del APP_CONFIG.
       }
@@ -2081,6 +2234,7 @@
       setFormMode(false);
       initMontoField();
       initInstall();
+      initCategorias();
       updateConnectivity();
       showConfigWarning();
 
