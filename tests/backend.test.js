@@ -167,6 +167,14 @@ function makeRange(sheet, row, col, nRows, nCols) {
       }
       return out;
     },
+    getValue() {
+      return sheet.getCell(row, col);
+    },
+    setValue(value) {
+      sheet.setCell(row, col, value);
+      sheet.formats[row + ',' + col] = sheet.formats[row + ',' + col] || 'General';
+      return range;
+    },
     setValues(values) {
       values.forEach((line, r) => line.forEach((value, c) => {
         sheet.setCell(row + r, col + c, value);
@@ -1002,6 +1010,146 @@ check('meta exige token válido', () => {
   tokeninfoResponse = { code: 400, body: '{}' };
   const res = post({ action: 'meta', idToken: makeToken(validClaims()) });
   assert.strictEqual(res.json.error, 'AUTH');
+});
+
+say('\n== Categorías editables ==');
+
+function resetCategorias() {
+  const i = spreadsheets.findIndex((s) => s.name === CONFIG.CATEGORIAS_SHEET);
+  if (i > 0) spreadsheets.splice(i, 1);
+  categoriasMemo_ = null;
+}
+function categoriasSheet() { return fakeSpreadsheet.getSheetByName(CONFIG.CATEGORIAS_SHEET); }
+function metaCategorias() {
+  const claims = validClaims();
+  tokeninfoResponse = tokeninfoFor(claims);
+  return post({ action: 'meta', idToken: makeToken(claims) }).json.categories;
+}
+
+check('meta siembra la hoja Categorías con las de CONFIG', () => {
+  resetCategorias();
+  assert.deepStrictEqual(metaCategorias(), CONFIG.CATEGORIES);
+  const sheet = categoriasSheet();
+  assert.ok(sheet, 'debería crear la hoja Categorías');
+  assert.strictEqual(sheet.getRange(1, 1).getValue(), CONFIG.CATEGORIAS_HEADER);
+  const rows = sheet.getRange(2, 1, CONFIG.CATEGORIES.length, 1).getValues().map((r) => r[0]);
+  assert.deepStrictEqual(rows, CONFIG.CATEGORIES);
+});
+
+check('saveCategoria agrega y meta lo devuelve', () => {
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const res = post({ action: 'saveCategoria', idToken: validToken(), nombre: 'Educación' });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.nueva, true);
+  assert.ok(res.json.categorias.indexOf('Educación') > -1, res.text);
+  assert.ok(metaCategorias().indexOf('Educación') > -1);
+});
+
+check('saveCategoria no duplica (mayúsculas y acentos)', () => {
+  const res = post({ action: 'saveCategoria', idToken: validToken(), nombre: '  educacion ' });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.nueva, false);
+  assert.strictEqual(res.json.categoria, 'Educación');
+  assert.strictEqual(res.json.categorias.filter((c) => normalizeKey_(c) === 'educacion').length, 1);
+});
+
+check('saveCategoria valida el nombre', () => {
+  const corto = post({ action: 'saveCategoria', idToken: validToken(), nombre: 'X' });
+  assert.strictEqual(corto.json.error, 'BAD_REQUEST');
+  const vacio = post({ action: 'saveCategoria', idToken: validToken(), nombre: '   ' });
+  assert.strictEqual(vacio.json.error, 'BAD_REQUEST');
+  const largo = post({ action: 'saveCategoria', idToken: validToken(), nombre: 'a'.repeat(CONFIG.MAX_CATEGORIA_CHARS + 5) });
+  assert.strictEqual(largo.json.error, 'BAD_REQUEST');
+});
+
+check('renombrar migra gastos y comercios memorizados', () => {
+  resetComerciosSheet();
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  const saved = post(saveBody({ categoria: 'Educación', concepto: 'Curso', fecha: '2026-11-25', documento: '30-71234567-1' }));
+  assert.strictEqual(saved.json.ok, true, saved.text);
+  assert.strictEqual(saved.json.comercio.categoria, 'Educación');
+
+  const res = post({ action: 'saveCategoria', idToken: validToken(), nombre: 'Estudios', anterior: 'Educación' });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.renombrada, true);
+  assert.strictEqual(res.json.anterior, 'Educación');
+  assert.ok(res.json.migrados >= 1, 'debería migrar el gasto cargado');
+  assert.strictEqual(res.json.categorias.indexOf('Educación'), -1);
+  assert.ok(res.json.categorias.indexOf('Estudios') > -1);
+
+  assert.strictEqual(gastosSheet().getCell(gastosSheet().getLastRow(), 4), 'Estudios');
+  assert.strictEqual(comerciosSheet().getRange(2, 3).getValue(), 'Estudios');
+});
+
+check('renombrar valida destino y existencia', () => {
+  const repetido = post({ action: 'saveCategoria', idToken: validToken(), nombre: 'Supermercado', anterior: 'Estudios' });
+  assert.strictEqual(repetido.json.error, 'BAD_REQUEST');
+  const inexistente = post({ action: 'saveCategoria', idToken: validToken(), nombre: 'Otra', anterior: 'NoExiste' });
+  assert.strictEqual(inexistente.json.error, 'BAD_REQUEST');
+});
+
+check('save acepta la categoría nueva y rechaza la borrada', () => {
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  const nueva = post(saveBody({ categoria: 'Estudios', concepto: 'Curso 2', fecha: '2026-11-26' }));
+  assert.strictEqual(nueva.json.ok, true, nueva.text);
+
+  const borrada = post({ action: 'deleteCategoria', idToken: validToken(), nombre: 'Estudios' });
+  assert.strictEqual(borrada.json.deleted, true);
+
+  const rechazada = post(saveBody({ categoria: 'Estudios', concepto: 'Curso 3', fecha: '2026-11-27' }));
+  assert.strictEqual(rechazada.json.error, 'BAD_REQUEST');
+});
+
+check('la IA recibe las categorías vigentes en el schema', () => {
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  geminiResponse = geminiWith({ fecha: '2026-11-20', concepto: 'Kiosco', monto: 100, categoria: 'Supermercado', persona: 'Mauro' });
+  post({ action: 'extract', idToken: validToken(), image: IMAGE_B64 });
+
+  const call = calls.fetch.filter((c) => c.url.indexOf('generativelanguage') > -1).pop();
+  const payload = JSON.parse(call.options.payload);
+  assert.deepStrictEqual(payload.generationConfig.responseSchema.properties.categoria.enum, readCategorias_());
+  assert.ok(payload.contents[0].parts[0].text.indexOf(readCategorias_().join(', ')) > -1);
+});
+
+check('deleteCategoria no permite quedarse sin categorías', () => {
+  resetCategorias();
+  metaCategorias();
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  readCategorias_().slice(1).forEach((nombre) => {
+    const res = post({ action: 'deleteCategoria', idToken: validToken(), nombre: nombre });
+    assert.strictEqual(res.json.ok, true, res.text);
+  });
+  assert.strictEqual(readCategorias_().length, 1);
+
+  const ultima = post({ action: 'deleteCategoria', idToken: validToken(), nombre: readCategorias_()[0] });
+  assert.strictEqual(ultima.json.error, 'BAD_REQUEST');
+  assert.strictEqual(readCategorias_().length, 1);
+
+  const desconocida = post({ action: 'deleteCategoria', idToken: validToken(), nombre: 'NoExiste' });
+  assert.strictEqual(desconocida.json.deleted, false);
+
+  // Restauramos la lista por defecto para el resto de la suite
+  resetCategorias();
+  metaCategorias();
+});
+
+check('las acciones de categorías exigen token', () => {
+  resetCounters();
+  tokeninfoResponse = { code: 400, body: '{}' };
+  const res = post({ action: 'saveCategoria', idToken: makeToken(validClaims()), nombre: 'Otra' });
+  assert.strictEqual(res.json.error, 'AUTH');
+  const del = post({ action: 'deleteCategoria', idToken: makeToken(validClaims()), nombre: 'Otros' });
+  assert.strictEqual(del.json.error, 'AUTH');
 });
 
 say('\n== Mapeo de comercios (CUIT/CUIL/DNI) ==');

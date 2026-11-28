@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.10.0';
+var VERSION = '1.11.0';
 
 /**
  * Valores de referencia.
@@ -73,6 +73,11 @@ var CONFIG = {
   COMERCIOS_SHEET: 'Comercios',
   COMERCIOS_HEADERS: ['Documento', 'Nombre', 'Categoría', 'Registrado'],
   MAX_COMERCIOS: 500,
+  // Categorías editables: la hoja manda; CONFIG.CATEGORIES es la semilla/fallback.
+  CATEGORIAS_SHEET: 'Categorías',
+  CATEGORIAS_HEADER: 'Categoría',
+  MAX_CATEGORIAS: 40,
+  MAX_CATEGORIA_CHARS: 30,
   MIN_DOC_DIGITS: 7,
   MAX_DOC_DIGITS: 11,
 
@@ -398,7 +403,7 @@ function doPost(e) {
 
     var action = typeof body.action === 'string' ? body.action.trim() : '';
     if (action === 'ping') return ok_({ version: VERSION });
-    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio'];
+    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio', 'saveCategoria', 'deleteCategoria'];
     if (actions.indexOf(action) === -1) {
       return fail_('BAD_REQUEST', 'Acción desconocida.');
     }
@@ -421,7 +426,7 @@ function doPost(e) {
     if (action === 'meta') {
       return ok_({
         version: VERSION,
-        categories: CONFIG.CATEGORIES,
+        categories: readCategorias_(),
         people: CONFIG.PEOPLE,
         comercios: readComercios_()
       });
@@ -431,6 +436,8 @@ function doPost(e) {
     if (action === 'comercios') return ok_({ comercios: readComercios_() });
     if (action === 'saveComercio') return handleSaveComercio_(body);
     if (action === 'deleteComercio') return handleDeleteComercio_(body);
+    if (action === 'saveCategoria') return handleSaveCategoria_(body);
+    if (action === 'deleteCategoria') return handleDeleteCategoria_(body);
 
     if (action === 'extract') {
       if (rateLimited_('extract:' + auth.email, 15, 60)) {
@@ -883,7 +890,7 @@ function geminiSchema_() {
       fecha: { type: 'STRING', description: 'Fecha del comprobante en formato YYYY-MM-DD' },
       concepto: { type: 'STRING', description: 'Comercio o motivo del gasto' },
       monto: { type: 'NUMBER', description: 'Total pagado, sin símbolo de moneda ni separador de miles' },
-      categoria: { type: 'STRING', enum: CONFIG.CATEGORIES.slice(), description: 'Categoría del gasto' },
+      categoria: { type: 'STRING', enum: readCategorias_().slice(), description: 'Categoría del gasto' },
       persona: { type: 'STRING', enum: CONFIG.PEOPLE.slice(), description: 'Quién hizo el gasto' },
       documento: { type: 'STRING', description: 'CUIT, CUIL o DNI del emisor del comprobante, solo dígitos y sin guiones' }
     },
@@ -901,7 +908,7 @@ function buildPrompt_() {
     '- fecha: fecha del comprobante en formato YYYY-MM-DD. Si no se lee, usá ' + todayIso_() + '.',
     '- concepto: nombre del comercio o motivo del gasto (máx. 60 caracteres). Sin direcciones, CUIT ni números de ticket.',
     '- monto: total pagado como número, sin símbolo de moneda, sin separador de miles y con punto decimal.',
-    '- categoria: exactamente una de: ' + CONFIG.CATEGORIES.join(', ') + '.',
+    '- categoria: exactamente una de: ' + readCategorias_().join(', ') + '.',
     '- persona: exactamente una de: ' + CONFIG.PEOPLE.join(', ') + '. Si no se puede determinar, usá "' + CONFIG.PEOPLE[0] + '".',
     '- documento: CUIT, CUIL o DNI del EMISOR del comprobante (el comercio o la empresa que cobra), solo dígitos y sin guiones.',
     '- Si el comprobante muestra el DNI del cliente y también el CUIT del emisor, usá el del emisor.',
@@ -940,10 +947,11 @@ function normalizeExtraction_(raw) {
     warnings.push('El monto leído es demasiado alto: revisalo.');
   }
 
-  var categoria = matchFromList_(source.categoria, CONFIG.CATEGORIES);
+  var categorias = readCategorias_();
+  var categoria = matchFromList_(source.categoria, categorias);
   if (!categoria) {
-    categoria = 'Otros';
-    if (collapseSpaces_(source.categoria)) warnings.push('Categoría desconocida: quedó en "Otros".');
+    categoria = defaultCategoria_(categorias);
+    if (collapseSpaces_(source.categoria)) warnings.push('Categoría desconocida: quedó en "' + categoria + '".');
   }
 
   var persona = matchFromList_(source.persona, CONFIG.PEOPLE);
@@ -987,7 +995,7 @@ function parseExpense_(body) {
   if (!isFinite(monto) || monto <= 0) return { ok: false, error: 'El monto debe ser mayor a cero.' };
   if (monto > CONFIG.MAX_MONTO) return { ok: false, error: 'El monto es demasiado alto.' };
 
-  var categoria = matchFromList_(body.categoria, CONFIG.CATEGORIES);
+  var categoria = matchFromList_(body.categoria, readCategorias_());
   if (!categoria) return { ok: false, error: 'Elegí una categoría válida.' };
 
   var persona = matchFromList_(body.persona, CONFIG.PEOPLE);
@@ -1338,6 +1346,198 @@ function ensureHeaders_(sheet) {
 }
 
 /* ============================================================================
+ * 6a. Categorías editables
+ *
+ * La hoja "Categorías" (una por fila) es la fuente de la verdad. Se crea sola
+ * sembrada con CONFIG.CATEGORIES y se puede editar desde la planilla o la app.
+ * Si la hoja quedara vacía se vuelve a CONFIG.CATEGORIES como red de seguridad.
+ * ========================================================================== */
+
+var categoriasMemo_ = null;
+
+/** Nombre de categoría normalizado ('' si no sirve). */
+function cleanCategoria_(value) {
+  var s = collapseSpaces_(value);
+  if (!s) return '';
+  if (s.length > CONFIG.MAX_CATEGORIA_CHARS) s = s.slice(0, CONFIG.MAX_CATEGORIA_CHARS).trim();
+  return sanitizeCell_(s);
+}
+
+function getCategoriasSheet_() {
+  var spreadsheet = getSpreadsheet_();
+  var sheet = spreadsheet.getSheetByName(CONFIG.CATEGORIAS_SHEET);
+  var created = false;
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(CONFIG.CATEGORIAS_SHEET);
+    created = true;
+  }
+  ensureCategoriasHeaders_(sheet);
+  if (created) seedCategorias_(sheet);
+  return sheet;
+}
+
+function ensureCategoriasHeaders_(sheet) {
+  var header = CONFIG.CATEGORIAS_HEADER;
+  var current = String(sheet.getRange(1, 1).getValue() || '').trim();
+  if (current !== header) {
+    var range = sheet.getRange(1, 1);
+    range.setValue(header);
+    range.setFontWeight('bold');
+    range.setBackground('#0f1720');
+    range.setFontColor('#f5b301');
+    range.setNumberFormat('@');
+    sheet.getRange('A2:A').setNumberFormat('@');
+    sheet.setColumnWidth(1, 240);
+  }
+  if (sheet.getFrozenRows() < 1) sheet.setFrozenRows(1);
+}
+
+/** Siembra la hoja nueva con las categorías de CONFIG. */
+function seedCategorias_(sheet) {
+  if (sheet.getLastRow() >= 2) return;
+  var rows = CONFIG.CATEGORIES.map(function (nombre) { return [sanitizeCell_(nombre)]; });
+  if (!rows.length) return;
+  sheet.getRange(2, 1, rows.length, 1).setValues(rows);
+}
+
+/** Categorías vigentes (memoizado por ejecución; los ABM lo invalidan). */
+function readCategorias_() {
+  if (categoriasMemo_) return categoriasMemo_.slice();
+
+  var list = [];
+  try {
+    var sheet = getCategoriasSheet_();
+    var last = sheet.getLastRow();
+    if (last >= 2) {
+      var values = sheet.getRange(2, 1, Math.min(last - 1, CONFIG.MAX_CATEGORIAS), 1).getValues();
+      values.forEach(function (row) {
+        var nombre = cleanCategoria_(row[0]);
+        if (!nombre) return;
+        if (matchFromList_(nombre, list)) return;
+        list.push(nombre);
+      });
+    }
+  } catch (err) {
+    list = [];
+  }
+
+  if (!list.length) list = CONFIG.CATEGORIES.slice();
+  categoriasMemo_ = list.slice();
+  return list;
+}
+
+/** Categoría de respaldo cuando la IA devuelve algo que no está en la lista. */
+function defaultCategoria_(list) {
+  var categorias = list && list.length ? list : readCategorias_();
+  return matchFromList_('Otros', categorias) || categorias[0] || 'Otros';
+}
+
+function findCategoriaRow_(sheet, nombre) {
+  var last = sheet.getLastRow();
+  if (last < 2) return 0;
+  var values = sheet.getRange(2, 1, last - 1, 1).getValues();
+  for (var i = 0; i < values.length; i++) {
+    if (matchFromList_(values[i][0], [nombre])) return i + 2;
+  }
+  return 0;
+}
+
+/** Reemplaza los valores de una columna que coincidan con `anterior`. */
+function renameCategoryColumn_(sheet, column, anterior, nuevo) {
+  var last = sheet.getLastRow();
+  if (last < 2) return 0;
+  var range = sheet.getRange(2, column, last - 1, 1);
+  var values = range.getValues();
+  var changed = 0;
+  for (var i = 0; i < values.length; i++) {
+    if (matchFromList_(values[i][0], [anterior])) {
+      values[i][0] = nuevo;
+      changed++;
+    }
+  }
+  if (changed) range.setValues(values);
+  return changed;
+}
+
+function handleSaveCategoria_(body) {
+  if (collapseSpaces_(body.nombre).length > CONFIG.MAX_CATEGORIA_CHARS) {
+    return fail_('BAD_REQUEST', 'El nombre es demasiado largo (máximo ' + CONFIG.MAX_CATEGORIA_CHARS + ').');
+  }
+  var nombre = cleanCategoria_(body.nombre);
+  if (nombre.length < 2) return fail_('BAD_REQUEST', 'Escribí un nombre de categoría (mínimo 2 letras).');
+
+  var anterior = cleanCategoria_(body.anterior);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_TIMEOUT_MS)) {
+    return fail_('BUSY', 'El servidor está ocupado. Reintentá en unos segundos.');
+  }
+
+  try {
+    var sheet = getCategoriasSheet_();
+    var list = readCategorias_();
+
+    // Renombrar (con migración de los gastos y de los comercios memorizados)
+    if (anterior && !matchFromList_(anterior, [nombre])) {
+      var current = matchFromList_(anterior, list);
+      if (!current) return fail_('BAD_REQUEST', 'Esa categoría ya no existe.');
+      if (matchFromList_(nombre, list)) return fail_('BAD_REQUEST', 'Ya tenés una categoría con ese nombre.');
+
+      var row = findCategoriaRow_(sheet, current);
+      if (!row) return fail_('BAD_REQUEST', 'Esa categoría ya no existe.');
+      sheet.getRange(row, 1).setValue(nombre);
+
+      var columna = CONFIG.HEADERS.indexOf('Categoría') + 1;
+      var migrados = columna > 0 ? renameCategoryColumn_(getSheet_(), columna, current, nombre) : 0;
+      try {
+        renameCategoryColumn_(getComerciosSheet_(), 3, current, nombre);
+      } catch (err) { /* los comercios son opcionales */ }
+
+      categoriasMemo_ = null;
+      SpreadsheetApp.flush();
+      return ok_({ renombrada: true, anterior: current, categoria: nombre, migrados: migrados, categorias: readCategorias_() });
+    }
+
+    // Agregar
+    var existente = matchFromList_(nombre, list);
+    if (existente) {
+      return ok_({ nueva: false, categoria: existente, categorias: readCategorias_() });
+    }
+    if (list.length >= CONFIG.MAX_CATEGORIAS) {
+      return fail_('LIMIT', 'Ya tenés ' + CONFIG.MAX_CATEGORIAS + ' categorías. Borrá alguna antes de agregar otra.');
+    }
+
+    sheet.appendRow([nombre]);
+    categoriasMemo_ = null;
+    SpreadsheetApp.flush();
+    return ok_({ nueva: true, categoria: nombre, categorias: readCategorias_() });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos guardar la categoría. Reintentá.', 'categoria: ' + (err && err.stack ? err.stack : err));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleDeleteCategoria_(body) {
+  var nombre = cleanCategoria_(body.nombre);
+  if (!nombre) return fail_('BAD_REQUEST', 'Elegí una categoría.');
+
+  try {
+    var list = readCategorias_();
+    var current = matchFromList_(nombre, list);
+    if (!current) return ok_({ deleted: false, categorias: list });
+    if (list.length <= 1) return fail_('BAD_REQUEST', 'Tiene que quedar al menos una categoría.');
+
+    var row = findCategoriaRow_(getCategoriasSheet_(), current);
+    if (row) getCategoriasSheet_().deleteRow(row);
+    categoriasMemo_ = null;
+    SpreadsheetApp.flush();
+    return ok_({ deleted: true, categoria: current, categorias: readCategorias_() });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos borrar la categoría. Reintentá.', 'categoria: ' + (err && err.stack ? err.stack : err));
+  }
+}
+
+/* ============================================================================
  * 6b. Comercios: mapeo CUIT/CUIL/DNI -> nombre corto y categoría
  *
  * La hoja "Comercios" es la fuente de la verdad (se puede editar a mano):
@@ -1401,7 +1601,7 @@ function readComercios_() {
     list.push({
       documento: documento,
       nombre: nombre,
-      categoria: matchFromList_(row[2], CONFIG.CATEGORIES) || 'Otros'
+      categoria: matchFromList_(row[2], readCategorias_()) || defaultCategoria_()
     });
   });
   return list;
@@ -1463,7 +1663,7 @@ function learnComercio_(documento, nombre, categoria) {
 
   var name = cleanConcepto_(nombre);
   if (!name) return null;
-  var cat = matchFromList_(categoria, CONFIG.CATEGORIES) || 'Otros';
+  var cat = matchFromList_(categoria, readCategorias_()) || defaultCategoria_();
   saveComercio_(doc, name, cat);
   return { documento: doc, nombre: name, categoria: cat, nuevo: true };
 }
@@ -1475,7 +1675,7 @@ function handleSaveComercio_(body) {
   var nombre = cleanConcepto_(body.nombre);
   if (!nombre) return fail_('BAD_REQUEST', 'El nombre no puede estar vacío.');
 
-  var categoria = matchFromList_(body.categoria, CONFIG.CATEGORIES);
+  var categoria = matchFromList_(body.categoria, readCategorias_());
   if (!categoria) return fail_('BAD_REQUEST', 'Elegí una categoría válida.');
 
   try {
@@ -1551,12 +1751,24 @@ function setup() {
   }
   var comerciosHeadersOk = ensureComerciosHeaders_(comerciosSheet);
 
+  // Hoja de categorías editables (se siembra con CONFIG.CATEGORIES si es nueva).
+  var categoriasSheet = spreadsheet.getSheetByName(CONFIG.CATEGORIAS_SHEET);
+  var categoriasCreated = false;
+  if (!categoriasSheet) {
+    categoriasSheet = spreadsheet.insertSheet(CONFIG.CATEGORIAS_SHEET);
+    categoriasCreated = true;
+  }
+  ensureCategoriasHeaders_(categoriasSheet);
+  if (categoriasCreated) seedCategorias_(categoriasSheet);
+
   lines.push('Planilla: ' + (spreadsheet.getName() || '(sin nombre)') + ' (' + maskId_(spreadsheet.getId()) + ')');
   lines.push('Hoja "' + CONFIG.SHEET_NAME + '": ' + (created ? 'creada' : 'ya existía'));
   lines.push('Encabezados: ' + (headersOk ? 'OK' : 'escritos ahora'));
   lines.push('Formatos: A = texto, C = #,##0.00, fila 1 congelada');
   lines.push('Hoja "' + CONFIG.COMERCIOS_SHEET + '": ' + (comerciosCreated ? 'creada' : 'ya existía') +
     ' · encabezados ' + (comerciosHeadersOk ? 'OK' : 'escritos ahora'));
+  lines.push('Hoja "' + CONFIG.CATEGORIAS_SHEET + '": ' + (categoriasCreated ? 'creada' : 'ya existía') +
+    ' · ' + readCategorias_().length + ' categorías');
   console.log(lines.join('\n'));
   return lines.join('\n');
 }
@@ -1626,6 +1838,13 @@ function selfTest(runGemini) {
         line('  actual:   ' + headers.join(' | '));
         warnings.push('Los encabezados no coinciden: corré setup() para reescribirlos.');
       }
+    }
+
+    var categoriasSheet = ss.getSheetByName(CONFIG.CATEGORIAS_SHEET);
+    if (!categoriasSheet) {
+      line('Hoja "' + CONFIG.CATEGORIAS_SHEET + '": NO EXISTE (se crea al guardar o con setup)');
+    } else {
+      line('Hoja "' + CONFIG.CATEGORIAS_SHEET + '": ' + readCategorias_().length + ' categorías');
     }
 
     var comerciosSheet = ss.getSheetByName(CONFIG.COMERCIOS_SHEET);
@@ -1862,7 +2081,7 @@ function auditSheet() {
     }
 
     var categoria = String(row[3] === null || row[3] === undefined ? '' : row[3]).trim();
-    if (categoria && !matchFromList_(categoria, CONFIG.CATEGORIES)) {
+    if (categoria && !matchFromList_(categoria, readCategorias_())) {
       badCategory++;
       issues.push('categoría');
     }

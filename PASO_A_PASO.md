@@ -104,7 +104,8 @@ barras ni espacios.
 **No hace falta** crear la hoja “Gastos” ni los encabezados: `setup()` los crea
 (`Fecha`, `Concepto`, `Monto`, `Categoría`, `Quién`, `Registrado`, `Compartido`).
 También crea la hoja **`Comercios`** (`Documento`, `Nombre`, `Categoría`, `Registrado`),
-que es el mapeo CUIT/CUIL/DNI → alias y categoría.
+que es el mapeo CUIT/CUIL/DNI → alias y categoría, y la hoja **`Categorías`** (una por
+fila), que es la lista editable de categorías (se siembra con las de `CONFIG.CATEGORIES`).
 
 ---
 
@@ -309,6 +310,7 @@ configurado`).
    Encabezados: escritos ahora
    Formatos: A = texto, C = #,##0.00, G = casilla (checkbox), fila 1 congelada
    Hoja "Comercios": creada · encabezados escritos ahora
+   Hoja "Categorías": creada · 7 categorías
    ```
 4. Elegí **`selfTest`** → **Ejecutar**. Esperado:
    ```
@@ -523,6 +525,7 @@ izquierda), el monto con dos decimales y la columna `Registrado` con fecha y hor
 - [ ] Botón **Buscar actualización** al pie: responde *“Ya tenés la última versión”*.
 - [ ] Guardar un ticket con CUIT: avisa *“Comercio memorizado: …”* y queda la fila en la hoja `Comercios`.
 - [ ] Compartir otro ticket del mismo comercio: aparece el alias y la categoría del mapeo.
+- [ ] *Detalle → Categorías*: agregar una (ej. “Educación”), renombrarla y comprobar que la fila vieja de la planilla cambió; después borrarla.
 - [ ] (Opcional) `curl` con `{"action":"save"}` sin token → `{"ok":false,"error":"AUTH"}`.
 
 ---

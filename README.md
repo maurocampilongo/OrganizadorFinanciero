@@ -321,6 +321,20 @@ Detalles del formulario:
 - Después de guardar se conservan **fecha, categoría, persona y el interruptor** (útil
   para cargar varios tickets del mismo día) y se limpian concepto, monto y la foto.
 
+### Categorías
+
+La lista vive en la hoja **`Categorías`** de la planilla (una por fila) y se siembra
+sola con `CONFIG.CATEGORIES` la primera vez. Se administra desde:
+
+- **La app**: *Detalle* del resumen → **Categorías**: escribí el nombre y **Agregar**;
+  ✏️ renombra (migra los gastos ya cargados y los comercios memorizados) y 🗑 borra
+  (los gastos viejos conservan esa categoría: si querés cambiarlos, renombrala).
+- **La planilla**: agregá o quitá filas en la hoja `Categorías` (se lee al iniciar sesión).
+
+Reglas: mínimo 2 letras, máximo 30, hasta 40 categorías, sin duplicados (no distingue
+mayúsculas ni acentos) y siempre queda al menos una. La IA recibe la lista vigente en
+el prompt y en el schema, así que puede elegir cualquiera de las tuyas.
+
 ### Comercios conocidos (CUIT / CUIL / DNI)
 
 La IA también lee el **documento del emisor** del comprobante (el CUIT/CUIL del
@@ -350,7 +364,7 @@ directo el **alias** y la **categoría**, sin importar la razón social que impr
 
 | Qué | Dónde | Nota |
 |-----|-------|------|
-| Categorías | `CONFIG.CATEGORIES` (backend) | la app las trae con `meta` al iniciar sesión; `APP_CONFIG.CATEGORIAS` es solo el fallback inicial |
+| Categorías | hoja **`Categorías`** de la planilla | se siembra con `CONFIG.CATEGORIES`; se editan desde la app (*Detalle → Categorías*) o la planilla, y se traen con `meta` al iniciar sesión |
 | Personas | `CONFIG.PEOPLE` (backend) | `Mauro` y `Anto`; se traen con `meta`, igual que las categorías |
 | Nombre de la hoja | `CONFIG.SHEET_NAME` | por defecto `Gastos` |
 | Comercios (CUIT → alias y categoría) | hoja `Comercios` de la planilla | se crea sola al guardar el primer ticket con CUIT; `CONFIG.COMERCIOS_SHEET` cambia el nombre |

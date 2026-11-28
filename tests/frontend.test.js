@@ -560,6 +560,128 @@ const SIGN_IN = `(() => {
     })()`);
     check('la lista de comercios no desborda el ancho', comerciosLayout.scroll <= comerciosLayout.viewport + 1, JSON.stringify(comerciosLayout));
 
+    console.log('\n== Categorías editables ==');
+    const catInitial = await cdp.eval(`(() => {
+      window.__meta = {
+        ok: true,
+        categories: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros'],
+        people: ['Mauro', 'Anto'],
+        comercios: []
+      };
+      __OF__.renderCategorias();
+      return {
+        list: Array.from(document.querySelectorAll('#cat-list .r-concept')).map((el) => el.textContent),
+        options: Array.from(document.querySelectorAll('#categoria option')).map((o) => o.value)
+      };
+    })()`);
+    check('lista las categorías vigentes', catInitial.list.length === 7 && catInitial.list[0] === 'Supermercado' && catInitial.options.length === 7, JSON.stringify(catInitial));
+
+    const catAdd = await cdp.eval(`(async () => {
+      window.__meta = {
+        ok: true,
+        categories: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros', 'Educación'],
+        people: ['Mauro', 'Anto'],
+        comercios: []
+      };
+      window.__responses.push({ ok: true, nueva: true, categoria: 'Educación', categorias: window.__meta.categories });
+      document.getElementById('cat-nombre').value = 'Educación';
+      document.getElementById('btn-cat-add').click();
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('cat-status').textContent.indexOf('Agregada') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        body: JSON.parse(window.__lastCall('saveCategoria').options.body),
+        status: document.getElementById('cat-status').textContent,
+        options: Array.from(document.querySelectorAll('#categoria option')).map((o) => o.value),
+        list: Array.from(document.querySelectorAll('#cat-list .r-concept')).map((el) => el.textContent),
+        input: document.getElementById('cat-nombre').value
+      };
+    })()`);
+    check('agregar categoría llama a saveCategoria', catAdd.body.action === 'saveCategoria' && catAdd.body.nombre === 'Educación' && !catAdd.body.anterior, JSON.stringify(catAdd.body));
+    check('la categoría nueva entra al select y a la lista', catAdd.options.indexOf('Educación') > -1 && catAdd.list.indexOf('Educación') > -1, JSON.stringify(catAdd.options));
+    check('avisa que se agregó y limpia el input', catAdd.status.indexOf('Agregada') > -1 && catAdd.input === '', catAdd.status);
+
+    const catDup = await cdp.eval(`(async () => {
+      window.__responses.push({ ok: true, nueva: false, categoria: 'Supermercado', categorias: window.__meta.categories });
+      document.getElementById('cat-nombre').value = 'supermercado';
+      document.getElementById('btn-cat-add').click();
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('cat-status').textContent.indexOf('ya existía') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return { status: document.getElementById('cat-status').textContent, count: document.querySelectorAll('#categoria option').length };
+    })()`);
+    check('si la categoría ya existe lo avisa sin duplicar', catDup.status.indexOf('ya existía') > -1 && catDup.count === 8, JSON.stringify(catDup));
+
+    const catRename = await cdp.eval(`(async () => {
+      const fila = Array.from(document.querySelectorAll('#cat-list li')).find((li) => li.querySelector('.r-concept').textContent === 'Educación');
+      fila.querySelector('.r-edit').click();
+      const prefill = {
+        valor: document.getElementById('cat-nombre').value,
+        boton: document.getElementById('btn-cat-add').textContent,
+        cancelar: document.getElementById('btn-cat-cancel').hidden
+      };
+      window.__meta = {
+        ok: true,
+        categories: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros', 'Estudios'],
+        people: ['Mauro', 'Anto'],
+        comercios: []
+      };
+      window.__responses.push({ ok: true, renombrada: true, anterior: 'Educación', categoria: 'Estudios', migrados: 3, categorias: window.__meta.categories });
+      document.getElementById('cat-nombre').value = 'Estudios';
+      document.getElementById('btn-cat-add').click();
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('cat-status').textContent.indexOf('ahora es') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        prefill: prefill,
+        body: JSON.parse(window.__lastCall('saveCategoria').options.body),
+        status: document.getElementById('cat-status').textContent,
+        options: Array.from(document.querySelectorAll('#categoria option')).map((o) => o.value),
+        boton: document.getElementById('btn-cat-add').textContent,
+        cancelarOculto: document.getElementById('btn-cat-cancel').hidden
+      };
+    })()`);
+    check('el lápiz pone el formulario en modo renombrar', catRename.prefill.valor === 'Educación' && catRename.prefill.boton === 'Guardar' && catRename.prefill.cancelar === false, JSON.stringify(catRename.prefill));
+    check('renombrar manda la categoría anterior', catRename.body.anterior === 'Educación' && catRename.body.nombre === 'Estudios', JSON.stringify(catRename.body));
+    check('el rename actualiza las opciones', catRename.options.indexOf('Estudios') > -1 && catRename.options.indexOf('Educación') === -1, JSON.stringify(catRename.options));
+    check('avisa el rename y los gastos migrados', catRename.status.indexOf('ahora es') > -1 && catRename.status.indexOf('3 gastos') > -1, catRename.status);
+    check('vuelve al modo agregar', catRename.boton === 'Agregar' && catRename.cancelarOculto === true, JSON.stringify(catRename));
+
+    const catDel = await cdp.eval(`(async () => {
+      window.__meta = {
+        ok: true,
+        categories: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros'],
+        people: ['Mauro', 'Anto'],
+        comercios: []
+      };
+      window.__responses.push({ ok: true, deleted: true, categoria: 'Estudios', categorias: window.__meta.categories });
+      const fila = Array.from(document.querySelectorAll('#cat-list li')).find((li) => li.querySelector('.r-concept').textContent === 'Estudios');
+      fila.querySelector('.r-del').click();
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('cat-status').textContent.indexOf('Borrada') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        body: JSON.parse(window.__lastCall('deleteCategoria').options.body),
+        status: document.getElementById('cat-status').textContent,
+        options: Array.from(document.querySelectorAll('#categoria option')).map((o) => o.value)
+      };
+    })()`);
+    check('borrar categoría llama a deleteCategoria', catDel.body.action === 'deleteCategoria' && catDel.body.nombre === 'Estudios', JSON.stringify(catDel.body));
+    check('la categoría borrada sale del select', catDel.options.indexOf('Estudios') === -1 && catDel.options.length === 7, JSON.stringify(catDel.options));
+    check('avisa que los gastos viejos la conservan', catDel.status.indexOf('conservan') > -1, catDel.status);
+
+    const catInvalid = await cdp.eval(`(async () => {
+      document.getElementById('cat-nombre').value = 'X';
+      document.getElementById('btn-cat-add').click();
+      await new Promise((r) => setTimeout(r, 200));
+      return { status: document.getElementById('cat-status').textContent, input: document.getElementById('cat-nombre').value };
+    })()`);
+    check('no acepta categorías de una letra', catInvalid.status.indexOf('2 letras') > -1 && catInvalid.input === 'X', JSON.stringify(catInvalid));
+
     console.log('\n== Leer / arrastrar / quitar foto ==');
     console.log('Gasto compartido');
     const shared = await cdp.eval(`(async () => {

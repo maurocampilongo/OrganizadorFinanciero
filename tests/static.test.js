@@ -90,6 +90,9 @@ check('la app explica el ?shared=empty', /shared === 'empty'/.test(inline[0][2])
 const codeJs = fs.readFileSync(path.join(root, 'backend/Code.js'), 'utf8');
 check('backend con hoja Comercios y aprendizaje', /COMERCIOS_SHEET: 'Comercios'/.test(codeJs) && /function learnComercio_/.test(codeJs) && /function readComercios_/.test(codeJs));
 check('backend expone comercios en meta', /comercios: readComercios_\(\)/.test(codeJs));
+check('backend con hoja Categorías y acciones', /CATEGORIAS_SHEET: 'Categorías'/.test(codeJs) && /function readCategorias_/.test(codeJs) && /'saveCategoria'/.test(codeJs) && /'deleteCategoria'/.test(codeJs));
+check('la IA usa las categorías vigentes', /enum: readCategorias_\(\)\.slice\(\)/.test(codeJs));
+check('la app gestiona categorías (alta, rename, borrado)', /async function submitCatForm/.test(inline[0][2]) && /async function deleteCategoria/.test(inline[0][2]) && /function startRenameCategoria/.test(inline[0][2]));
 check('la app mapea documento -> nombre + categoría', /function findComercio/.test(inline[0][2]) && /const conocido = findComercio\(state\.documento\)/.test(inline[0][2]) && /documento: state\.documento/.test(inline[0][2]));
 check('la app valida la categoría del mapeo', /APP_CONFIG\.CATEGORIAS\.indexOf\(conocido\.categoria\)/.test(inline[0][2]));
 check('botón "Buscar actualización" conectado', /id="btn-update"/.test(html) && /\$\('btn-update'\)\.addEventListener\('click', forceUpdate\)/.test(inline[0][2]));
