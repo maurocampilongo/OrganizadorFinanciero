@@ -14,7 +14,7 @@
  */
 'use strict';
 
-const CACHE_NAME = 'gastos-shell-v13';
+const CACHE_NAME = 'gastos-shell-v14';
 const SHARE_CACHE = 'gastos-share-v1';
 const SHARE_KEY = new URL('__shared-image', self.registration.scope).href;
 const SHARE_PATH = /\/share-target\/?$/;
@@ -53,7 +53,16 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data === 'skip-waiting') self.skipWaiting();
+  const data = event.data;
+  if (data === 'skip-waiting') { self.skipWaiting(); return; }
+
+  // El botón "Buscar actualización" pregunta qué versión hay publicada. Lo hace
+  // el SW porque solo él puede saltear su propio cache y la caché HTTP de Pages.
+  if (data && data.type === 'version' && event.ports && event.ports[0]) {
+    freshVersion_()
+      .then((version) => event.ports[0].postMessage({ version: version, shell: CACHE_NAME }))
+      .catch(() => event.ports[0].postMessage({ version: '', shell: CACHE_NAME }));
+  }
 });
 
 self.addEventListener('fetch', (event) => {
@@ -78,9 +87,13 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      // 'no-cache' fuerza revalidar (ETag) contra GitHub Pages: sin esto el HTML
+      // puede quedar 10 minutos en la caché HTTP y la app no se actualiza.
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
-          putInCache(request, response.clone());
+          // Se guarda bajo la URL canónica: la navegación puede traer ?v=... y el
+          // modo offline busca './index.html'.
+          putInCache(new Request(appUrl('index.html')), response.clone());
           return response;
         })
         .catch(() =>
@@ -115,6 +128,19 @@ function putInCache(request, response) {
     .open(CACHE_NAME)
     .then((cache) => cache.put(request, response))
     .catch(() => {});
+}
+
+/**
+ * Versión de la app publicada en el hosting (no la del cache).
+ * `cache: 'reload'` saltea la caché HTTP; al pedirlo desde el SW el fetch no se
+ * re-intercepta, así que el HTML que se lee es el del servidor.
+ */
+async function freshVersion_() {
+  const response = await fetch(new Request(appUrl('index.html'), { cache: 'reload' }));
+  if (!response || !response.ok) return '';
+  const html = await response.text();
+  const match = html.match(/const VERSION = '([0-9][0-9.]*)'/);
+  return match ? match[1] : '';
 }
 
 /** URL de la app (misma scope) con un query opcional: '' o '?shared=1'. */
