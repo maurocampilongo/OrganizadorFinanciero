@@ -94,6 +94,8 @@ check('la app mapea documento -> nombre + categoría', /function findComercio/.t
 check('la app valida la categoría del mapeo', /APP_CONFIG\.CATEGORIAS\.indexOf\(conocido\.categoria\)/.test(inline[0][2]));
 check('botón "Buscar actualización" conectado', /id="btn-update"/.test(html) && /\$\('btn-update'\)\.addEventListener\('click', forceUpdate\)/.test(inline[0][2]));
 check('forceUpdate pide update() y recarga sin caché', /async function forceUpdate/.test(inline[0][2]) && /registration\.update\(\)/.test(inline[0][2]) && /location\.replace\(/.test(inline[0][2]));
+check('forceUpdate compara la versión publicada (no solo sw.js)', /fetchPublishedVersion\(\)/.test(inline[0][2]) && /published !== VERSION/.test(inline[0][2]));
+check('sw.js informa la versión publicada y revalida la navegación', /type === 'version'/.test(sw) && /cache: 'no-cache'/.test(sw) && /async function freshVersion_/.test(sw));
 check('limpia el ?v= que agrega la recarga forzada', /function cleanVersionParam/.test(inline[0][2]) && /cleanVersionParam\(\);\n?\s*\$/.test(inline[0][2]));
 
 console.log('== Seguridad estatica ==');

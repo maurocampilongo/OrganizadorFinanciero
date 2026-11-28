@@ -414,7 +414,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.13.1</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.13.2</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -442,7 +442,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.13.1';
+    const VERSION = '1.13.2';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -465,6 +465,7 @@
       actionDone: false,
       sharedDone: false,
       updatePending: false,
+      reloading: false,
       comercios: [],
       comerciosPending: [],
       documento: '',
@@ -1575,9 +1576,61 @@
 
     /** Recarga salteando la caché HTTP de GitHub Pages (que dura hasta 10 minutos). */
     function hardReload() {
+      if (state.reloading) return;
+      state.reloading = true;
       const url = new URL(location.href);
       url.searchParams.set('v', String(Date.now()));
       location.replace(url.href);
+    }
+
+    /**
+     * Versión de la app publicada en el hosting. La pregunta al service worker,
+     * que es el único que puede saltear su propio cache y la caché HTTP de Pages.
+     * Devuelve '' si no se pudo averiguar.
+     */
+    function askFreshVersion() {
+      return new Promise((resolve) => {
+        const target = navigator.serviceWorker.controller || (swRegistration && swRegistration.active);
+        if (!target) { resolve(''); return; }
+
+        let done = false;
+        let timer = null;
+        const finish = (value) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          resolve(value);
+        };
+
+        const channel = new MessageChannel();
+        channel.port1.onmessage = (event) => finish(String((event.data && event.data.version) || ''));
+        timer = setTimeout(() => finish(''), 5000);
+
+        try {
+          target.postMessage({ type: 'version' }, [channel.port2]);
+        } catch (err) {
+          finish('');
+        }
+      });
+    }
+
+    /**
+     * Si la página todavía no está controlada por el SW (primer arranque), se puede
+     * pedir el HTML directo: no hay cache del SW que devuelva una versión vieja.
+     */
+    async function fetchPublishedVersion() {
+      const fromSw = await askFreshVersion();
+      if (fromSw) return fromSw;
+      if (navigator.serviceWorker.controller) return '';
+      try {
+        const response = await fetch('./index.html?cb=' + Date.now(), { cache: 'no-store' });
+        if (!response || !response.ok) return '';
+        const html = await response.text();
+        const match = html.match(/const VERSION = '([0-9][0-9.]*)'/);
+        return match ? match[1] : '';
+      } catch (err) {
+        return '';
+      }
     }
 
     /** Quita el ?v=... que agrega "Buscar actualización" al recargar. */
@@ -1592,9 +1645,9 @@
     }
 
     /**
-     * Botón "Buscar actualización": pide sw.js salteando la caché, activa la versión
-     * nueva y recarga. Sirve para la PWA instalada, que puede quedarse con el shell
-     * viejo aunque GitHub Pages ya tenga la versión nueva.
+     * Botón "Buscar actualización". Compara la versión PUBLICADA de la app con la que
+     * está corriendo y, si hay algo nuevo, recarga salteando cachés. No alcanza con
+     * mirar sw.js: entre dos releases el service worker puede no cambiar.
      */
     async function forceUpdate() {
       const button = $('btn-update');
@@ -1606,7 +1659,15 @@
       if (button) button.disabled = true;
       setUpdateStatus('Buscando actualización…');
 
-      // El registro puede no estar resuelto todavía (recién abriste la app).
+      // 1) ¿Hay otra versión de la app publicada?
+      const published = await fetchPublishedVersion();
+      if (published && published !== VERSION) {
+        setUpdateStatus('Actualizando a la v' + published + '…');
+        hardReload();
+        return;
+      }
+
+      // 2) ¿Quedó un service worker nuevo esperando?
       let registration = swRegistration;
       if (!registration) {
         try {
@@ -1627,31 +1688,38 @@
       try {
         await registration.update();
       } catch (err) {
-        setUpdateStatus('No pudimos buscar la actualización. Revisá la conexión y reintentá.', 'error');
+        // Sin red no se puede comparar: mejor avisar que decir “estás al día”.
+        setUpdateStatus('No pudimos verificar la versión. Revisá la conexión y reintentá.', 'error');
         if (button) button.disabled = false;
         return;
       }
 
       const worker = registration.waiting || registration.installing;
-      if (!worker) {
-        setUpdateStatus('Ya tenés la última versión (v' + VERSION + ').', 'ok');
-        if (button) button.disabled = false;
+      if (worker) {
+        state.updatePending = true;
+        setUpdateStatus('Descargando la versión nueva…');
+        const activate = () => {
+          if (worker.state === 'installed' || worker.state === 'activated') worker.postMessage('skip-waiting');
+        };
+        worker.addEventListener('statechange', activate);
+        activate();
+
+        setTimeout(() => {
+          if (!state.updatePending) return;
+          setUpdateStatus('La versión nueva se activa al abrir la app. Si no cambia, reinstalala.', 'error');
+          if (button) button.disabled = false;
+        }, 12000);
         return;
       }
 
-      state.updatePending = true;
-      setUpdateStatus('Descargando la versión nueva…');
-      const activate = () => {
-        if (worker.state === 'installed' || worker.state === 'activated') worker.postMessage('skip-waiting');
-      };
-      worker.addEventListener('statechange', activate);
-      activate();
-
-      setTimeout(() => {
-        if (!state.updatePending) return;
-        setUpdateStatus('La versión nueva se activa al cerrar la app. Si no cambia, reinstalala.', 'error');
+      // 3) Nada nuevo. Si no pudimos leer la versión publicada, no afirmamos nada.
+      if (!published) {
+        setUpdateStatus('No pudimos verificar la versión publicada. Cerrá y abrí la app.', 'error');
         if (button) button.disabled = false;
-      }, 12000);
+        return;
+      }
+      setUpdateStatus('Ya tenés la última versión (v' + VERSION + ').', 'ok');
+      if (button) button.disabled = false;
     }
 
     function exposeDebugHook() {
@@ -1684,6 +1752,7 @@
         api: api,
         handleCredential: handleCredential,
         forceUpdate: forceUpdate,
+        fetchPublishedVersion: fetchPublishedVersion,
         cleanVersionParam: cleanVersionParam,
         renderComercios: renderComercios,
         rememberComercio: rememberComercio,

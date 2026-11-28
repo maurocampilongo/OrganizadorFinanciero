@@ -25,6 +25,9 @@ const MIME = {
   '.png': 'image/png'
 };
 
+// Si se setea, el servidor ficticio sirve index.html con otra VERSION (deploy nuevo).
+let servedVersion = '';
+
 function startServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -48,7 +51,12 @@ function startServer() {
         'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
         'Cache-Control': 'no-store'
       });
-      res.end(fs.readFileSync(file));
+      const body = fs.readFileSync(file);
+      if (servedVersion && pathname === '/index.html') {
+        res.end(String(body).replace(/const VERSION = '[^']*';/, "const VERSION = '" + servedVersion + "';"));
+        return;
+      }
+      res.end(body);
     });
     server.listen(PORT, '127.0.0.1', () => resolve(server));
   });
@@ -1021,6 +1029,20 @@ const SIGN_IN = `(() => {
     })()`);
     check('no avisa problemas al compartir cuando el SW está activo', shareReady.exists === true && shareReady.hidden === true && shareReady.controlled === true, JSON.stringify(shareReady));
 
+    const swVersion = await cdp.eval(`(async () => {
+      const target = navigator.serviceWorker.controller;
+      if (!target) return { error: 'sin controller' };
+      return await new Promise((resolve) => {
+        const channel = new MessageChannel();
+        const timer = setTimeout(() => resolve({ error: 'timeout' }), 10000);
+        channel.port1.onmessage = (event) => { clearTimeout(timer); resolve(event.data); };
+        target.postMessage({ type: 'version' }, [channel.port2]);
+      });
+    })()`);
+    const labelNow = await cdp.eval(`document.getElementById('version-label').textContent`);
+    check('el SW informa la versión publicada de la app', swVersion.version === labelNow.replace(/^v/, ''), JSON.stringify(swVersion) + ' vs ' + labelNow);
+    check('el SW nuevo usa el cache v14', /gastos-shell-v14/.test(String(swVersion.shell || '')), String(swVersion.shell));
+
     console.log('\n== Actualizar app (botón) ==');
     const updateNoop = await cdp.eval(`(async () => {
       await __OF__.forceUpdate();
@@ -1094,6 +1116,20 @@ const SIGN_IN = `(() => {
       const pngOk = !isPng || (response.body && response.body[0] === 0x89 && response.body[1] === 0x50);
       check('200 ' + item + ' (' + (response.type || 'sin mime') + ')', response.status === 200 && pngOk, String(response.status));
     }
+
+    console.log('\n== Actualización con versión nueva publicada ==');
+    servedVersion = '9.9.9';
+    try {
+      await cdp.eval(`(() => { document.getElementById('btn-update').click(); return true; })()`);
+    } catch (err) { /* la recarga corta el eval: es lo esperado */ }
+    const updated = await waitFor(async () => {
+      try {
+        const label = await cdp.eval(`document.getElementById('version-label') ? document.getElementById('version-label').textContent : ''`);
+        return label === 'v9.9.9' ? label : '';
+      } catch (err) { return ''; }
+    }, 20000, 'recarga con la versión publicada nueva');
+    check('el botón detecta la versión publicada nueva y recarga', updated === 'v9.9.9', updated);
+    servedVersion = '';
 
     console.log('');
     console.log('RESULTADO FRONTEND: ' + pass + ' OK / ' + failures.length + ' FAIL');
