@@ -7,12 +7,17 @@
  *  - Estáticos propios: cache-first + actualización en segundo plano.
  *  - NUNCA cachea terceros (Google Identity Services ni el backend de Apps Script):
  *    así el login y las respuestas de la IA siempre son frescas.
+ *  - Intercepta el POST del share_target ("Compartir → Gastos"). Es obligatorio:
+ *    GitHub Pages solo sirve GET/HEAD, así que si el POST llega al hosting el
+ *    usuario ve un error 405. Por eso el handler responde SIEMPRE (303 a la app),
+ *    incluso si el formulario viene vacío o el parseo falla.
  */
 'use strict';
 
-const CACHE_NAME = 'gastos-shell-v12';
+const CACHE_NAME = 'gastos-shell-v13';
 const SHARE_CACHE = 'gastos-share-v1';
 const SHARE_KEY = new URL('__shared-image', self.registration.scope).href;
+const SHARE_PATH = /\/share-target\/?$/;
 
 const SHELL = [
   './',
@@ -28,7 +33,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL))
+      // Un archivo que falle no puede dejar la PWA sin service worker: sin SW,
+      // el POST del share_target termina en GitHub Pages y muestra 405.
+      .then((cache) => Promise.all(SHELL.map((url) => cache.add(url).catch(() => {}))))
+      .catch(() => {})
       .then(() => self.skipWaiting())
   );
 });
@@ -53,8 +61,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   // Compartir una imagen desde otra app (share_target del manifest).
-  if (request.method === 'POST' && url.origin === self.location.origin && url.pathname.endsWith('/share-target')) {
-    event.respondWith(handleShareTarget(request));
+  // Se atiende con o sin barra final y siempre desde el SW: si el POST se escapa
+  // al hosting, GitHub Pages responde 405 y el usuario no puede compartir.
+  if (url.origin === self.location.origin && SHARE_PATH.test(url.pathname)) {
+    event.respondWith(
+      request.method === 'POST'
+        ? handleShareTarget(request)
+        : Response.redirect(appUrl(''), 302)
+    );
     return;
   }
 
@@ -103,11 +117,19 @@ function putInCache(request, response) {
     .catch(() => {});
 }
 
+/** URL de la app (misma scope) con un query opcional: '' o '?shared=1'. */
+function appUrl(search) {
+  return new URL('./' + (search || ''), self.registration.scope).href;
+}
+
 /**
  * Guarda la imagen compartida en un cache aparte y vuelve a la app con ?shared=1.
  * La página la consume (y la borra) cuando hay sesión iniciada.
+ * Si no vino un archivo usable redirige con ?shared=empty, así la app explica el
+ * problema en vez de mostrar una pantalla de error del hosting.
  */
 async function handleShareTarget(request) {
+  let stored = false;
   try {
     const form = await request.formData();
     let file = form.get('foto');
@@ -121,9 +143,11 @@ async function handleShareTarget(request) {
       await cache.put(SHARE_KEY, new Response(file, {
         headers: { 'Content-Type': file.type || 'image/jpeg' }
       }));
+      stored = true;
     }
   } catch (err) {
     // Si falla el parseo, igual redirigimos para que el usuario vea la app.
+    stored = false;
   }
-  return Response.redirect(new URL('./?shared=1', self.registration.scope).href, 303);
+  return Response.redirect(appUrl(stored ? '?shared=1' : '?shared=empty'), 303);
 }
