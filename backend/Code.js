@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.13.0';
+var VERSION = '1.13.1';
 
 /**
  * Valores de referencia.
@@ -2330,6 +2330,16 @@ function diagMails(conIA) {
   line('== Organizador Financiero — diagnóstico de mails ' + VERSION + ' ==');
   line('Cuenta del script: ' + (maskEmail_(scriptOwnerEmail_()) || '(no se pudo leer)'));
   line('Búsqueda: ' + mailQuery_());
+
+  // Estado de la autorización: si falta el permiso de Gmail, acá va el link.
+  try {
+    var auth = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL);
+    var estado = String(auth.getAuthorizationStatus());
+    var url = auth.getAuthorizationUrl();
+    line('Autorización: ' + estado + (url ? ' · conceder: ' + url : ''));
+  } catch (err) {
+    line('Autorización: no se pudo consultar (' + shortError_(err) + ')');
+  }
   line('');
 
   var threads = [];

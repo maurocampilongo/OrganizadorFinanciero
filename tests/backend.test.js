@@ -220,6 +220,15 @@ global.SpreadsheetApp = {
   flush: () => {}
 };
 
+const authState = { status: 'NOT_REQUIRED', url: null };
+global.ScriptApp = {
+  AuthMode: { FULL: 'FULL' },
+  getAuthorizationInfo: () => ({
+    getAuthorizationStatus: () => authState.status,
+    getAuthorizationUrl: () => authState.url
+  })
+};
+
 const mailState = { threads: [], fail: false };
 global.GmailApp = {
   getInboxUnreadCount: () => { if (mailState.fail) throw new Error('no auth'); return 0; },
@@ -1347,6 +1356,19 @@ check('mailLooksLikeExpense_ reconoce remitentes y asuntos', () => {
   assert.strictEqual(mailLooksLikeExpense_('Uber <no-reply@uber.com>', 'Tu viaje', ''), 'uber');
   assert.strictEqual(mailLooksLikeExpense_('avisos@banco.com', 'Consumo con tu tarjeta', ''), 'banco');
   assert.strictEqual(mailLooksLikeExpense_('news@tienda.com', 'Ofertas de la semana', 'sin importes'), '');
+});
+
+check('diagMails muestra el estado de autorización y el link', () => {
+  authState.status = 'REQUIRED';
+  authState.url = 'https://script.google.com/auth-demo';
+  mailState.fail = true;
+  const out = diagMails();
+  assert.ok(out.indexOf('Autorización: REQUIRED') > -1, out);
+  assert.ok(out.indexOf('https://script.google.com/auth-demo') > -1, out);
+  mailState.fail = false;
+  mailState.threads = [];
+  authState.status = 'NOT_REQUIRED';
+  authState.url = null;
 });
 
 check('diagMails informa remitentes, muestras y problemas', () => {
