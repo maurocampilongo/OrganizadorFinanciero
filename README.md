@@ -318,6 +318,31 @@ Detalles del formulario:
 - Después de guardar se conservan **fecha, categoría, persona y el interruptor** (útil
   para cargar varios tickets del mismo día) y se limpian concepto, monto y la foto.
 
+### Comercios conocidos (CUIT / CUIL / DNI)
+
+La IA también lee el **documento del emisor** del comprobante (el CUIT/CUIL del
+comercio; si la factura trae tu DNI, lo ignora). La **primera vez** que guardás un
+ticket de un comercio, la app memoriza el concepto y la categoría que elegiste y lo
+avisa: *“Guardado ✔ (fila N) · Comercio memorizado: Coto”*.
+
+Desde la próxima vez, al compartir o leer un ticket de ese comercio se completa
+directo el **alias** y la **categoría**, sin importar la razón social que imprima:
+
+| Documento | Alias | Categoría |
+|-----------|-------|-----------|
+| 30-71234567-1 | Coto | Supermercado |
+| 20-12345678-6 | Farmacia | Salud |
+
+- El mapeo vive en la hoja **`Comercios`** de la planilla (se crea sola, también con
+  `setup()`): `Documento | Nombre | Categoría | Registrado`. Podés editarla a mano.
+- En la app: *Detalle* del resumen → **Comercios conocidos**, con 🗑 para olvidar un
+  mapeo (se vuelve a aprender con el próximo ticket de ese comercio).
+- Un mapeo **no se pisa** al guardar: si ya existe, se respeta lo que hay en la hoja.
+  Para cambiarlo, editalo en la planilla o borralo desde la app.
+- El chip `CUIT 30-71234567-1` arriba del formulario muestra el documento detectado.
+- Si el CUIT no cuadra (dígito verificador) o el documento es ilegible, la app lo
+  avisa en el banner amarillo y no crea ningún mapeo.
+
 ## Personalización
 
 | Qué | Dónde | Nota |
@@ -325,6 +350,7 @@ Detalles del formulario:
 | Categorías | `CONFIG.CATEGORIES` (backend) | la app las trae con `meta` al iniciar sesión; `APP_CONFIG.CATEGORIAS` es solo el fallback inicial |
 | Personas | `CONFIG.PEOPLE` (backend) | `Mauro` y `Anto`; se traen con `meta`, igual que las categorías |
 | Nombre de la hoja | `CONFIG.SHEET_NAME` | por defecto `Gastos` |
+| Comercios (CUIT → alias y categoría) | hoja `Comercios` de la planilla | se crea sola al guardar el primer ticket con CUIT; `CONFIG.COMERCIOS_SHEET` cambia el nombre |
 | Columnas | `CONFIG.HEADERS` | si las cambiás en una hoja existente, `setup()` reescribe la fila 1 |
 | Modelos de IA | `CONFIG.GEMINI_MODELS` | cadena `gemini-flash-lite-latest` → `gemini-3.8-flash` → `gemini-3.7-flash`; el backend **aprende** cuál responde mejor y lo pone primero (ranking en la Propiedad `GEMINI_MODEL_STATS`) |
 | Compresión de foto | `APP_CONFIG.MAX_IMAGE_WIDTH` y `JPEG_QUALITY` | 1024 px y 0.75 |

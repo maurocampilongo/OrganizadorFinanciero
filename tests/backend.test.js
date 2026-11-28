@@ -373,6 +373,16 @@ check('setup es idempotente', () => {
   assert.ok(out.indexOf('Encabezados: OK') > -1);
 });
 
+check('setup prepara la hoja Comercios', () => {
+  const out = setup();
+  const sheet = fakeSpreadsheet.getSheetByName(CONFIG.COMERCIOS_SHEET);
+  assert.ok(sheet, 'no se creó la hoja Comercios');
+  assert.deepStrictEqual(sheet.getRange(1, 1, 1, CONFIG.COMERCIOS_HEADERS.length).getValues()[0], CONFIG.COMERCIOS_HEADERS);
+  assert.strictEqual(sheet.getRange('A2').getNumberFormat(), '@');
+  assert.strictEqual(sheet.getFrozenRows(), 1);
+  assert.ok(out.indexOf(CONFIG.COMERCIOS_SHEET) > -1, out);
+});
+
 say('\n== Autorización ==');
 
 check('doGet responde mínimo, sin datos de la planilla', () => {
@@ -487,14 +497,14 @@ check('tokeninfo caído (red) -> AUTH, sin filtrar el error interno', () => {
 
 say('\n== Extracción con Gemini ==');
 
-check('extract devuelve los 5 campos normalizados', () => {
+check('extract devuelve los campos normalizados', () => {
   resetCounters();
   const claims = validClaims();
   tokeninfoResponse = tokeninfoFor(claims);
   geminiResponse = geminiWith({ fecha: '2026-11-20', concepto: '  "Coto"  ', monto: '1.234,56', categoria: 'supermercado', persona: 'anto' });
   const res = post({ action: 'extract', idToken: makeToken(claims), image: IMAGE_B64, mimeType: 'image/jpeg' });
   assert.strictEqual(res.json.ok, true, res.text);
-  assert.deepStrictEqual(res.json.data, { fecha: '2026-11-20', concepto: 'Coto', monto: 1234.56, categoria: 'Supermercado', persona: 'Anto' });
+  assert.deepStrictEqual(res.json.data, { fecha: '2026-11-20', concepto: 'Coto', monto: 1234.56, categoria: 'Supermercado', persona: 'Anto', documento: '' });
   assert.deepStrictEqual(res.json.warnings, []);
 });
 
@@ -991,6 +1001,148 @@ check('meta exige token válido', () => {
   resetCounters();
   tokeninfoResponse = { code: 400, body: '{}' };
   const res = post({ action: 'meta', idToken: makeToken(validClaims()) });
+  assert.strictEqual(res.json.error, 'AUTH');
+});
+
+say('\n== Mapeo de comercios (CUIT/CUIL/DNI) ==');
+
+function resetComerciosSheet() {
+  const i = spreadsheets.findIndex((s) => s.name === CONFIG.COMERCIOS_SHEET);
+  if (i > 0) spreadsheets.splice(i, 1);
+}
+function comerciosSheet() { return fakeSpreadsheet.getSheetByName(CONFIG.COMERCIOS_SHEET); }
+function metaComercios() {
+  const claims = validClaims();
+  tokeninfoResponse = tokeninfoFor(claims);
+  return post({ action: 'meta', idToken: makeToken(claims) }).json.comercios;
+}
+
+check('normalizeDoc_ deja solo dígitos y descarta largos imposibles', () => {
+  assert.strictEqual(normalizeDoc_('30-71234567-1'), '30712345671');
+  assert.strictEqual(normalizeDoc_('CUIT 30.71234567.1'), '30712345671');
+  assert.strictEqual(normalizeDoc_('20.123.456'), '20123456');
+  assert.strictEqual(normalizeDoc_('123'), '');
+  assert.strictEqual(normalizeDoc_(''), '');
+  assert.strictEqual(normalizeDoc_('123456789012'), '');
+});
+
+check('formatDoc_ e isValidCuit_', () => {
+  assert.strictEqual(formatDoc_('30712345671'), '30-71234567-1');
+  assert.strictEqual(formatDoc_('20123456'), '20.123.456');
+  assert.strictEqual(isValidCuit_('30712345671'), true);
+  assert.strictEqual(isValidCuit_('30712345679'), false);
+  assert.strictEqual(isValidCuit_('20123456'), false);
+});
+
+check('extract normaliza el documento del emisor', () => {
+  resetCounters();
+  const claims = validClaims();
+  tokeninfoResponse = tokeninfoFor(claims);
+  geminiResponse = geminiWith({ fecha: '2026-11-20', concepto: 'SUPERMERCADO COTO', monto: 1234.5, categoria: 'Supermercado', persona: 'Mauro', documento: 'CUIT 30-71234567-1' });
+  const res = post({ action: 'extract', idToken: makeToken(claims), image: IMAGE_B64 });
+  assert.strictEqual(res.json.data.documento, '30712345671');
+  assert.deepStrictEqual(res.json.warnings, []);
+});
+
+check('extract avisa si el CUIT no cuadra o es ilegible', () => {
+  resetCounters();
+  const claims = validClaims();
+  tokeninfoResponse = tokeninfoFor(claims);
+  geminiResponse = geminiWith({ fecha: '2026-11-20', concepto: 'Coto', monto: 10, categoria: 'Supermercado', persona: 'Mauro', documento: '30-71234567-9' });
+  const invalido = post({ action: 'extract', idToken: makeToken(claims), image: IMAGE_B64 });
+  assert.strictEqual(invalido.json.data.documento, '30712345679');
+  assert.ok(invalido.json.warnings.some((w) => w.indexOf('CUIT') > -1), invalido.text);
+
+  geminiResponse = geminiWith({ fecha: '2026-11-20', concepto: 'Coto', monto: 10, categoria: 'Supermercado', persona: 'Mauro', documento: 'sin datos' });
+  const ilegible = post({ action: 'extract', idToken: makeToken(claims), image: IMAGE_B64 });
+  assert.strictEqual(ilegible.json.data.documento, '');
+  assert.ok(ilegible.json.warnings.some((w) => w.indexOf('documento') > -1), ilegible.text);
+});
+
+check('meta crea la hoja Comercios y arranca vacía', () => {
+  resetComerciosSheet();
+  assert.deepStrictEqual(metaComercios(), []);
+  const sheet = comerciosSheet();
+  assert.ok(sheet, 'debería crear la hoja Comercios');
+  assert.deepStrictEqual(sheet.getRange(1, 1, 1, 4).getValues()[0], CONFIG.COMERCIOS_HEADERS);
+  assert.strictEqual(sheet.getFrozenRows(), 1);
+});
+
+check('save aprende el comercio y lo devuelve', () => {
+  resetComerciosSheet();
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const res = post(saveBody({ documento: '30-71234567-1', concepto: 'Coto', categoria: 'Supermercado' }));
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.deepStrictEqual(res.json.comercio, { documento: '30712345671', nombre: 'Coto', categoria: 'Supermercado', nuevo: true });
+  assert.deepStrictEqual(metaComercios(), [{ documento: '30712345671', nombre: 'Coto', categoria: 'Supermercado' }]);
+});
+
+check('save no pisa un mapeo existente (el usuario manda)', () => {
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const res = post(saveBody({ documento: '30712345671', concepto: 'Sucursal Coto', categoria: 'Salidas', fecha: '2026-11-21' }));
+  assert.strictEqual(res.json.comercio.nuevo, false);
+  assert.strictEqual(res.json.comercio.nombre, 'Coto');
+  assert.strictEqual(res.json.comercio.categoria, 'Supermercado');
+});
+
+check('save sin documento no crea mapeo', () => {
+  resetComerciosSheet();
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const res = post(saveBody({}));
+  assert.strictEqual(res.json.comercio, null);
+  assert.deepStrictEqual(metaComercios(), []);
+});
+
+check('saveComercio crea y después actualiza', () => {
+  resetComerciosSheet();
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const alta = post({ action: 'saveComercio', idToken: validToken(), documento: '20.123.456', nombre: 'Farmacia', categoria: 'Salud' });
+  assert.strictEqual(alta.json.ok, true, alta.text);
+  assert.strictEqual(alta.json.nuevo, true);
+  assert.deepStrictEqual(alta.json.comercios, [{ documento: '20123456', nombre: 'Farmacia', categoria: 'Salud' }]);
+
+  const cambio = post({ action: 'saveComercio', idToken: validToken(), documento: '20123456', nombre: 'Farmacia 24h', categoria: 'Salud' });
+  assert.strictEqual(cambio.json.nuevo, false);
+  assert.deepStrictEqual(cambio.json.comercios, [{ documento: '20123456', nombre: 'Farmacia 24h', categoria: 'Salud' }]);
+  assert.strictEqual(comerciosSheet().getLastRow(), 2, 'no debe duplicar filas');
+});
+
+check('saveComercio valida documento, nombre y categoría', () => {
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const doc = post({ action: 'saveComercio', idToken: validToken(), documento: '123', nombre: 'X', categoria: 'Otros' });
+  assert.strictEqual(doc.json.error, 'BAD_REQUEST');
+  const nombre = post({ action: 'saveComercio', idToken: validToken(), documento: '20123456', nombre: '   ', categoria: 'Otros' });
+  assert.strictEqual(nombre.json.error, 'BAD_REQUEST');
+  const categoria = post({ action: 'saveComercio', idToken: validToken(), documento: '20123456', nombre: 'Farmacia', categoria: 'Viajes' });
+  assert.strictEqual(categoria.json.error, 'BAD_REQUEST');
+});
+
+check('comercios lista y deleteComercio borra', () => {
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const lista = post({ action: 'comercios', idToken: validToken() });
+  assert.strictEqual(lista.json.comercios.length, 1, lista.text);
+
+  const borrado = post({ action: 'deleteComercio', idToken: validToken(), documento: '20-123456' });
+  assert.strictEqual(borrado.json.deleted, true);
+  assert.deepStrictEqual(borrado.json.comercios, []);
+
+  const otraVez = post({ action: 'deleteComercio', idToken: validToken(), documento: '20123456' });
+  assert.strictEqual(otraVez.json.deleted, false);
+});
+
+check('las acciones de comercios exigen token', () => {
+  resetCounters();
+  tokeninfoResponse = { code: 400, body: '{}' };
+  const res = post({ action: 'saveComercio', idToken: makeToken(validClaims()), documento: '20123456', nombre: 'Farmacia', categoria: 'Salud' });
   assert.strictEqual(res.json.error, 'AUTH');
 });
 

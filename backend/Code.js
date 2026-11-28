@@ -10,10 +10,20 @@
  *     -> { ok: true, version }
  *
  *   { "action": "extract", "idToken", "image", "mimeType" }
- *     -> { ok: true, data: { fecha, concepto, monto, categoria, persona }, warnings: [] }
+ *     -> { ok: true, data: { fecha, concepto, monto, categoria, persona, documento }, warnings: [] }
+ *     (documento = CUIT/CUIL/DNI del emisor, solo dígitos; '' si no se lee)
  *
- *   { "action": "save", "idToken", "fecha", "concepto", "monto", "categoria", "persona", "compartido" }
- *     -> { ok: true, row, fecha, monto }
+ *   { "action": "meta", "idToken" }
+ *     -> { ok: true, categories, people, comercios: [{ documento, nombre, categoria }] }
+ *
+ *   { "action": "saveComercio", "idToken", "documento", "nombre", "categoria" }
+ *     -> { ok: true, documento, nombre, categoria, nuevo, comercios }
+ *
+ *   { "action": "deleteComercio", "idToken", "documento" }
+ *     -> { ok: true, deleted, comercios }
+ *
+ *   { "action": "save", "idToken", "fecha", "concepto", "monto", "categoria", "persona", "compartido", "documento" }
+ *     -> { ok: true, row, fecha, monto, comercio: { documento, nombre, categoria, nuevo } | null }
  *     -> { ok: false, error: "DUPLICATE", row }   si repite un gasto reciente (con "force": true se guarda igual)
  *
  *   { "action": "delete", "idToken", "row", "fecha", "concepto", "monto" }
@@ -36,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.9.1';
+var VERSION = '1.10.0';
 
 /**
  * Valores de referencia.
@@ -59,6 +69,12 @@ var CONFIG = {
   SHEET_NAME: 'Gastos',
   // 'Compartido' va al final para no mover los datos existentes de la planilla.
   HEADERS: ['Fecha', 'Concepto', 'Monto', 'Categoría', 'Quién', 'Registrado', 'Compartido'],
+  // Mapeo CUIT/CUIL/DNI -> nombre corto y categoría (se aprende al guardar).
+  COMERCIOS_SHEET: 'Comercios',
+  COMERCIOS_HEADERS: ['Documento', 'Nombre', 'Categoría', 'Registrado'],
+  MAX_COMERCIOS: 500,
+  MIN_DOC_DIGITS: 7,
+  MAX_DOC_DIGITS: 11,
 
   CATEGORIES: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros'],
   PEOPLE: ['Mauro', 'Anto'],
@@ -290,6 +306,37 @@ function cleanConcepto_(value) {
   return sanitizeCell_(s);
 }
 
+/**
+ * Deja solo dígitos del CUIT/CUIL/DNI. Devuelve '' si no tiene un largo usable
+ * (7 u 8 para DNI, 11 para CUIT/CUIL), así nunca guardamos basura como clave.
+ */
+function normalizeDoc_(value) {
+  var digits = String(value === null || value === undefined ? '' : value).replace(/\D+/g, '');
+  if (digits.length < CONFIG.MIN_DOC_DIGITS || digits.length > CONFIG.MAX_DOC_DIGITS) return '';
+  return digits;
+}
+
+/** 30712345678 -> 30-71234567-8 · 20123456 -> 20.123.456 (solo para mostrar). */
+function formatDoc_(value) {
+  var digits = String(value === null || value === undefined ? '' : value).replace(/\D+/g, '');
+  if (digits.length === 11) return digits.slice(0, 2) + '-' + digits.slice(2, 10) + '-' + digits.slice(10);
+  if (digits.length === 8) return digits.slice(0, 2) + '.' + digits.slice(2, 5) + '.' + digits.slice(5);
+  if (digits.length === 7) return digits.slice(0, 1) + '.' + digits.slice(1, 4) + '.' + digits.slice(4);
+  return digits;
+}
+
+/** Dígito verificador de CUIT/CUIL (módulo 11). Solo aplica a 11 dígitos. */
+function isValidCuit_(digits) {
+  var value = String(digits || '');
+  if (!/^\d{11}$/.test(value)) return false;
+  var weights = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  var sum = 0;
+  for (var i = 0; i < 10; i++) sum += Number(value.charAt(i)) * weights[i];
+  var rest = sum % 11;
+  var check = rest === 0 ? 0 : (rest === 1 ? 9 : 11 - rest);
+  return check === Number(value.charAt(10));
+}
+
 /** Formatos por columna de una fila de datos (la 3.ª es el monto). */
 function rowFormats_() {
   return CONFIG.HEADERS.map(function (header) {
@@ -351,7 +398,8 @@ function doPost(e) {
 
     var action = typeof body.action === 'string' ? body.action.trim() : '';
     if (action === 'ping') return ok_({ version: VERSION });
-    if (action !== 'extract' && action !== 'save' && action !== 'delete' && action !== 'summary' && action !== 'meta' && action !== 'update') {
+    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio'];
+    if (actions.indexOf(action) === -1) {
       return fail_('BAD_REQUEST', 'Acción desconocida.');
     }
 
@@ -369,10 +417,20 @@ function doPost(e) {
       return fail_('LIMIT', 'Demasiadas solicitudes. Esperá un minuto.');
     }
 
-    // Categorías y personas vigentes: la app las toma de acá al iniciar sesión.
+    // Categorías, personas y comercios memorizados: la app los toma al iniciar sesión.
     if (action === 'meta') {
-      return ok_({ version: VERSION, categories: CONFIG.CATEGORIES, people: CONFIG.PEOPLE });
+      return ok_({
+        version: VERSION,
+        categories: CONFIG.CATEGORIES,
+        people: CONFIG.PEOPLE,
+        comercios: readComercios_()
+      });
     }
+
+    // Mapeo CUIT/CUIL/DNI -> nombre y categoría (se administra desde la planilla o la app).
+    if (action === 'comercios') return ok_({ comercios: readComercios_() });
+    if (action === 'saveComercio') return handleSaveComercio_(body);
+    if (action === 'deleteComercio') return handleDeleteComercio_(body);
 
     if (action === 'extract') {
       if (rateLimited_('extract:' + auth.email, 15, 60)) {
@@ -826,10 +884,11 @@ function geminiSchema_() {
       concepto: { type: 'STRING', description: 'Comercio o motivo del gasto' },
       monto: { type: 'NUMBER', description: 'Total pagado, sin símbolo de moneda ni separador de miles' },
       categoria: { type: 'STRING', enum: CONFIG.CATEGORIES.slice(), description: 'Categoría del gasto' },
-      persona: { type: 'STRING', enum: CONFIG.PEOPLE.slice(), description: 'Quién hizo el gasto' }
+      persona: { type: 'STRING', enum: CONFIG.PEOPLE.slice(), description: 'Quién hizo el gasto' },
+      documento: { type: 'STRING', description: 'CUIT, CUIL o DNI del emisor del comprobante, solo dígitos y sin guiones' }
     },
     required: ['fecha', 'concepto', 'monto', 'categoria', 'persona'],
-    propertyOrdering: ['fecha', 'concepto', 'monto', 'categoria', 'persona']
+    propertyOrdering: ['fecha', 'concepto', 'monto', 'categoria', 'persona', 'documento']
   };
 }
 
@@ -844,6 +903,9 @@ function buildPrompt_() {
     '- monto: total pagado como número, sin símbolo de moneda, sin separador de miles y con punto decimal.',
     '- categoria: exactamente una de: ' + CONFIG.CATEGORIES.join(', ') + '.',
     '- persona: exactamente una de: ' + CONFIG.PEOPLE.join(', ') + '. Si no se puede determinar, usá "' + CONFIG.PEOPLE[0] + '".',
+    '- documento: CUIT, CUIL o DNI del EMISOR del comprobante (el comercio o la empresa que cobra), solo dígitos y sin guiones.',
+    '- Si el comprobante muestra el DNI del cliente y también el CUIT del emisor, usá el del emisor.',
+    '- Si no se lee el documento, dejá el campo vacío: no lo inventes.',
     '- Si la imagen no es un comprobante o es ilegible, usá concepto "No se pudo leer" y monto 0.'
   ].join('\n');
 }
@@ -890,13 +952,21 @@ function normalizeExtraction_(raw) {
     if (collapseSpaces_(source.persona)) warnings.push('No reconocimos quién hizo el gasto: revisalo.');
   }
 
+  var documento = normalizeDoc_(source.documento);
+  if (!documento && collapseSpaces_(source.documento)) {
+    warnings.push('El documento leído no parece un CUIT/CUIL/DNI.');
+  } else if (documento.length === 11 && !isValidCuit_(documento)) {
+    warnings.push('El CUIT leído no parece válido: revisalo.');
+  }
+
   return {
     data: {
       fecha: fecha,
       concepto: concepto,
       monto: monto,
       categoria: categoria,
-      persona: persona
+      persona: persona,
+      documento: documento
     },
     warnings: warnings
   };
@@ -930,7 +1000,8 @@ function parseExpense_(body) {
     monto: monto,
     categoria: categoria,
     persona: persona,
-    compartido: parseBoolean_(body.compartido)
+    compartido: parseBoolean_(body.compartido),
+    documento: normalizeDoc_(body.documento)
   };
 }
 
@@ -1052,9 +1123,15 @@ function handleSave_(body) {
       registro: timestamp_(),
       compartido: parsed.compartido
     })]);
+    // Si el ticket traía CUIT/CUIL/DNI, memorizamos nombre + categoría para la
+    // próxima vez (no pisa un mapeo existente: el usuario manda).
+    var comercio = null;
+    if (parsed.documento) {
+      comercio = learnComercio_(parsed.documento, parsed.concepto, parsed.categoria);
+    }
     SpreadsheetApp.flush();
 
-    return ok_({ row: row, fecha: parsed.fecha, monto: parsed.monto });
+    return ok_({ row: row, fecha: parsed.fecha, monto: parsed.monto, comercio: comercio });
   } catch (err) {
     return fail_('INTERNAL', 'No pudimos guardar el gasto. Reintentá.', 'save: ' + (err && err.stack ? err.stack : err));
   } finally {
@@ -1261,6 +1338,173 @@ function ensureHeaders_(sheet) {
 }
 
 /* ============================================================================
+ * 6b. Comercios: mapeo CUIT/CUIL/DNI -> nombre corto y categoría
+ *
+ * La hoja "Comercios" es la fuente de la verdad (se puede editar a mano):
+ *   Documento | Nombre | Categoría | Registrado
+ * Se completa sola al guardar un gasto que tenga documento: el nombre y la
+ * categoría que eligió el usuario pasan a ser el alias de ese CUIT.
+ * ========================================================================== */
+
+function getComerciosSheet_() {
+  var spreadsheet = getSpreadsheet_();
+  var sheet = spreadsheet.getSheetByName(CONFIG.COMERCIOS_SHEET);
+  if (!sheet) sheet = spreadsheet.insertSheet(CONFIG.COMERCIOS_SHEET);
+  ensureComerciosHeaders_(sheet);
+  return sheet;
+}
+
+/** Encabezados + formato texto (los documentos no deben perder ceros). */
+function ensureComerciosHeaders_(sheet) {
+  var headers = CONFIG.COMERCIOS_HEADERS;
+  var maxColumns = sheet.getMaxColumns();
+  if (maxColumns < headers.length) {
+    sheet.insertColumnsAfter(maxColumns, headers.length - maxColumns);
+  }
+
+  var current = sheet.getRange(1, 1, 1, headers.length).getValues()[0].map(function (cell) {
+    return String(cell === null || cell === undefined ? '' : cell).trim();
+  });
+  var matches = headers.every(function (header, index) {
+    return current[index] === header;
+  });
+
+  if (!matches) {
+    var headerRange = sheet.getRange(1, 1, 1, headers.length);
+    headerRange.setValues([headers]);
+    headerRange.setFontWeight('bold');
+    headerRange.setBackground('#0f1720');
+    headerRange.setFontColor('#f5b301');
+    headerRange.setNumberFormat('@');
+    sheet.getRange('A2:' + columnLetter_(headers.length)).setNumberFormat('@');
+    [180, 240, 140, 160].forEach(function (width, index) {
+      if (width) sheet.setColumnWidth(index + 1, width);
+    });
+  }
+
+  if (sheet.getFrozenRows() < 1) sheet.setFrozenRows(1);
+  return matches;
+}
+
+/** Lista de { documento, nombre, categoria }. Ignora filas incompletas. */
+function readComercios_() {
+  var sheet = getComerciosSheet_();
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+
+  var values = sheet.getRange(2, 1, Math.min(last - 1, CONFIG.MAX_COMERCIOS), 3).getValues();
+  var list = [];
+  values.forEach(function (row) {
+    var documento = normalizeDoc_(row[0]);
+    var nombre = cleanConcepto_(row[1]);
+    if (!documento || !nombre) return;
+    list.push({
+      documento: documento,
+      nombre: nombre,
+      categoria: matchFromList_(row[2], CONFIG.CATEGORIES) || 'Otros'
+    });
+  });
+  return list;
+}
+
+function findComercio_(documento) {
+  var list = readComercios_();
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].documento === documento) return list[i];
+  }
+  return null;
+}
+
+/** Fila (1-based) del documento, o 0 si no está. */
+function findComercioRow_(sheet, documento) {
+  var last = sheet.getLastRow();
+  if (last < 2) return 0;
+  var values = sheet.getRange(2, 1, last - 1, 1).getValues();
+  for (var i = 0; i < values.length; i++) {
+    if (normalizeDoc_(values[i][0]) === documento) return i + 2;
+  }
+  return 0;
+}
+
+/** Crea o actualiza el mapeo. Devuelve { nuevo }. */
+function saveComercio_(documento, nombre, categoria) {
+  var sheet = getComerciosSheet_();
+  var row = findComercioRow_(sheet, documento);
+  var values = [sanitizeCell_(documento), nombre, sanitizeCell_(categoria), sanitizeCell_(timestamp_())];
+
+  if (row) {
+    sheet.getRange(row, 1, 1, values.length).setValues([values]);
+    return { nuevo: false };
+  }
+  sheet.appendRow(values);
+  return { nuevo: true };
+}
+
+function deleteComercio_(documento) {
+  var sheet = getComerciosSheet_();
+  var row = findComercioRow_(sheet, documento);
+  if (!row) return false;
+  sheet.deleteRow(row);
+  return true;
+}
+
+/**
+ * Aprende del gasto guardado. Si el documento ya estaba mapeado se respeta el
+ * mapeo existente (para no cambiar el alias sin querer).
+ */
+function learnComercio_(documento, nombre, categoria) {
+  var doc = normalizeDoc_(documento);
+  if (!doc) return null;
+
+  var existing = findComercio_(doc);
+  if (existing) {
+    return { documento: doc, nombre: existing.nombre, categoria: existing.categoria, nuevo: false };
+  }
+
+  var name = cleanConcepto_(nombre);
+  if (!name) return null;
+  var cat = matchFromList_(categoria, CONFIG.CATEGORIES) || 'Otros';
+  saveComercio_(doc, name, cat);
+  return { documento: doc, nombre: name, categoria: cat, nuevo: true };
+}
+
+function handleSaveComercio_(body) {
+  var documento = normalizeDoc_(body.documento);
+  if (!documento) return fail_('BAD_REQUEST', 'El CUIT/CUIL/DNI no es válido (7 a 11 dígitos).');
+
+  var nombre = cleanConcepto_(body.nombre);
+  if (!nombre) return fail_('BAD_REQUEST', 'El nombre no puede estar vacío.');
+
+  var categoria = matchFromList_(body.categoria, CONFIG.CATEGORIES);
+  if (!categoria) return fail_('BAD_REQUEST', 'Elegí una categoría válida.');
+
+  try {
+    var saved = saveComercio_(documento, nombre, categoria);
+    return ok_({
+      documento: documento,
+      nombre: nombre,
+      categoria: categoria,
+      nuevo: saved.nuevo,
+      comercios: readComercios_()
+    });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos guardar el comercio. Reintentá.', 'comercio: ' + (err && err.stack ? err.stack : err));
+  }
+}
+
+function handleDeleteComercio_(body) {
+  var documento = normalizeDoc_(body.documento);
+  if (!documento) return fail_('BAD_REQUEST', 'El CUIT/CUIL/DNI no es válido (7 a 11 dígitos).');
+
+  try {
+    var deleted = deleteComercio_(documento);
+    return ok_({ deleted: deleted, documento: documento, comercios: readComercios_() });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos borrar el comercio. Reintentá.', 'comercio: ' + (err && err.stack ? err.stack : err));
+  }
+}
+
+/* ============================================================================
  * 7. Utilidades para ejecutar desde el editor
  * ========================================================================== */
 
@@ -1298,10 +1542,21 @@ function setup() {
     if (widths[index]) sheet.setColumnWidth(index + 1, widths[index]);
   });
 
+  // Hoja de comercios (mapeo CUIT/CUIL/DNI -> nombre y categoría).
+  var comerciosSheet = spreadsheet.getSheetByName(CONFIG.COMERCIOS_SHEET);
+  var comerciosCreated = false;
+  if (!comerciosSheet) {
+    comerciosSheet = spreadsheet.insertSheet(CONFIG.COMERCIOS_SHEET);
+    comerciosCreated = true;
+  }
+  var comerciosHeadersOk = ensureComerciosHeaders_(comerciosSheet);
+
   lines.push('Planilla: ' + (spreadsheet.getName() || '(sin nombre)') + ' (' + maskId_(spreadsheet.getId()) + ')');
   lines.push('Hoja "' + CONFIG.SHEET_NAME + '": ' + (created ? 'creada' : 'ya existía'));
   lines.push('Encabezados: ' + (headersOk ? 'OK' : 'escritos ahora'));
   lines.push('Formatos: A = texto, C = #,##0.00, fila 1 congelada');
+  lines.push('Hoja "' + CONFIG.COMERCIOS_SHEET + '": ' + (comerciosCreated ? 'creada' : 'ya existía') +
+    ' · encabezados ' + (comerciosHeadersOk ? 'OK' : 'escritos ahora'));
   console.log(lines.join('\n'));
   return lines.join('\n');
 }
@@ -1371,6 +1626,13 @@ function selfTest(runGemini) {
         line('  actual:   ' + headers.join(' | '));
         warnings.push('Los encabezados no coinciden: corré setup() para reescribirlos.');
       }
+    }
+
+    var comerciosSheet = ss.getSheetByName(CONFIG.COMERCIOS_SHEET);
+    if (!comerciosSheet) {
+      line('Hoja "' + CONFIG.COMERCIOS_SHEET + '": NO EXISTE (se crea al guardar un ticket con CUIT)');
+    } else {
+      line('Hoja "' + CONFIG.COMERCIOS_SHEET + '": ' + Math.max(0, comerciosSheet.getLastRow() - 1) + ' comercios memorizados');
     }
   } catch (err) {
     problems.push('No se pudo abrir la planilla: ' + redact_(err.message || err));

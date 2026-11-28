@@ -438,6 +438,108 @@ const SIGN_IN = `(() => {
     check('restaura el texto de ayuda', afterExtract.fotoStatus.indexOf('Tocá') > -1, afterExtract.fotoStatus);
     check('vuelve a la etiqueta "Carga manual"', afterExtract.mode === 'Carga manual', afterExtract.mode);
 
+    console.log('\n== Mapeo CUIT/CUIL/DNI (Comercios) ==');
+    const helpers = await cdp.eval(`({
+      doc: __OF__.normalizeDoc('CUIT 30-71234567-1'),
+      corto: __OF__.normalizeDoc('123'),
+      formato: __OF__.formatDoc('20123456'),
+      encontrado: (__OF__.findComercio('20123456') || {}).nombre || ''
+    })`);
+    check('normaliza y formatea CUIT/DNI', helpers.doc === '30712345671' && helpers.corto === '' && helpers.formato === '20.123.456', JSON.stringify(helpers));
+
+    const mapping = await cdp.eval(`(async () => {
+      window.__meta = {
+        ok: true,
+        categories: ['Supermercado', 'Servicios', 'Transporte', 'Salidas', 'Salud', 'Hogar', 'Otros'],
+        people: ['Mauro', 'Anto'],
+        comercios: [{ documento: '30712345671', nombre: 'Coto', categoria: 'Supermercado' }]
+      };
+      await __OF__.loadMeta();
+      __OF__.applyExtraction({
+        fecha: '2026-11-22',
+        concepto: 'SUPERMERCADO COTO C.I.C.S.A.',
+        monto: 4321,
+        categoria: 'Otros',
+        persona: 'Mauro',
+        documento: '30-71234567-1'
+      }, []);
+      return {
+        concepto: document.getElementById('concepto').value,
+        categoria: document.getElementById('categoria').value,
+        chip: document.getElementById('doc-chip').textContent,
+        chipHidden: document.getElementById('doc-chip').hidden,
+        banner: document.getElementById('review-banner').textContent,
+        documento: __OF__.readForm().documento,
+        list: Array.from(document.querySelectorAll('#comercios-list .r-concept')).map((el) => el.textContent)
+      };
+    })()`);
+    check('el CUIT mapeado reemplaza la razón social por el alias', mapping.concepto === 'Coto', JSON.stringify(mapping));
+    check('el CUIT mapeado aplica su categoría', mapping.categoria === 'Supermercado', mapping.categoria);
+    check('muestra el documento en un chip', mapping.chipHidden === false && mapping.chip.indexOf('30-71234567-1') > -1, mapping.chip);
+    check('avisa que el comercio es conocido', mapping.banner.indexOf('Comercio conocido: Coto') > -1, mapping.banner);
+    check('el documento del ticket viaja al formulario', mapping.documento === '30712345671', mapping.documento);
+    check('lista los comercios conocidos en el detalle', mapping.list.length === 1 && mapping.list[0] === 'Coto', JSON.stringify(mapping.list));
+
+    const learn = await cdp.eval(`(async () => {
+      __OF__.applyExtraction({ fecha: '2026-11-23', concepto: 'FARMACIA DEL PUEBLO SRL', monto: 1500, categoria: 'Salud', persona: 'Mauro', documento: '20.123.456' }, []);
+      document.getElementById('concepto').value = 'Farmacia';
+      window.__responses.push({ ok: true, row: 51, comercio: { documento: '20123456', nombre: 'Farmacia', categoria: 'Salud', nuevo: true } });
+      document.getElementById('expense-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      const started = Date.now();
+      while (Date.now() - started < 5000 && document.getElementById('form-status').textContent.indexOf('memorizado') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        status: document.getElementById('form-status').textContent,
+        body: JSON.parse(window.__lastCall('save').options.body),
+        list: Array.from(document.querySelectorAll('#comercios-list .r-concept')).map((el) => el.textContent),
+        chipHidden: document.getElementById('doc-chip').hidden
+      };
+    })()`);
+    check('al guardar envía el documento del ticket', learn.body.documento === '20123456', JSON.stringify(learn.body));
+    check('avisa que memorizó el comercio', learn.status.indexOf('Comercio memorizado: Farmacia') > -1, learn.status);
+    check('el comercio aprendido entra a la lista', learn.list.indexOf('Farmacia') > -1, JSON.stringify(learn.list));
+    check('al guardar se limpia el chip del documento', learn.chipHidden === true);
+
+    const forget = await cdp.eval(`(async () => {
+      window.__responses.push({
+        ok: true,
+        deleted: true,
+        documento: '20123456',
+        comercios: [{ documento: '30712345671', nombre: 'Coto', categoria: 'Supermercado' }]
+      });
+      const item = __OF__.state.comercios.find((c) => c.documento === '20123456');
+      await __OF__.forgetComercio(item);
+      return {
+        body: JSON.parse(window.__lastCall('deleteComercio').options.body),
+        list: Array.from(document.querySelectorAll('#comercios-list .r-concept')).map((el) => el.textContent),
+        status: document.getElementById('form-status').textContent
+      };
+    })()`);
+    check('borrar un comercio llama a deleteComercio', forget.body.action === 'deleteComercio' && forget.body.documento === '20123456', JSON.stringify(forget.body));
+    check('la lista se actualiza al borrar', forget.list.length === 1 && forget.list[0] === 'Coto', JSON.stringify(forget.list));
+    check('avisa que se vuelve a aprender', forget.status.indexOf('se vuelve a aprender') > -1, forget.status);
+
+    const sinDoc = await cdp.eval(`(() => {
+      __OF__.applyExtraction({ fecha: '2026-11-24', concepto: 'Kiosco', monto: 100, categoria: 'Otros', persona: 'Mauro' }, []);
+      return {
+        concepto: document.getElementById('concepto').value,
+        chipHidden: document.getElementById('doc-chip').hidden,
+        documento: __OF__.readForm().documento
+      };
+    })()`);
+    check('sin documento no hay chip ni mapeo', sinDoc.concepto === 'Kiosco' && sinDoc.chipHidden === true && sinDoc.documento === '', JSON.stringify(sinDoc));
+
+    const comerciosLayout = await cdp.eval(`(() => {
+      const body = document.getElementById('summary-body');
+      const before = body.hidden;
+      body.hidden = false;
+      const scroll = document.documentElement.scrollWidth;
+      body.hidden = before;
+      return { scroll: scroll, viewport: window.innerWidth };
+    })()`);
+    check('la lista de comercios no desborda el ancho', comerciosLayout.scroll <= comerciosLayout.viewport + 1, JSON.stringify(comerciosLayout));
+
     console.log('\n== Leer / arrastrar / quitar foto ==');
     console.log('Gasto compartido');
     const shared = await cdp.eval(`(async () => {

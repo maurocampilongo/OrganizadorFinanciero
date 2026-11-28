@@ -103,6 +103,8 @@ barras ni espacios.
 
 **No hace falta** crear la hoja “Gastos” ni los encabezados: `setup()` los crea
 (`Fecha`, `Concepto`, `Monto`, `Categoría`, `Quién`, `Registrado`, `Compartido`).
+También crea la hoja **`Comercios`** (`Documento`, `Nombre`, `Categoría`, `Registrado`),
+que es el mapeo CUIT/CUIL/DNI → alias y categoría.
 
 ---
 
@@ -306,6 +308,7 @@ configurado`).
    Hoja "Gastos": creada
    Encabezados: escritos ahora
    Formatos: A = texto, C = #,##0.00, G = casilla (checkbox), fila 1 congelada
+   Hoja "Comercios": creada · encabezados escritos ahora
    ```
 4. Elegí **`selfTest`** → **Ejecutar**. Esperado:
    ```
@@ -518,6 +521,8 @@ izquierda), el monto con dos decimales y la columna `Registrado` con fecha y hor
 - [ ] Monto con coma (`1234,56`) se guarda como `1234.56`.
 - [ ] Cerrar y reabrir la PWA: sigue logueado (hasta ~1 h) y abre sin conexión.
 - [ ] Botón **Buscar actualización** al pie: responde *“Ya tenés la última versión”*.
+- [ ] Guardar un ticket con CUIT: avisa *“Comercio memorizado: …”* y queda la fila en la hoja `Comercios`.
+- [ ] Compartir otro ticket del mismo comercio: aparece el alias y la categoría del mapeo.
 - [ ] (Opcional) `curl` con `{"action":"save"}` sin token → `{"ok":false,"error":"AUTH"}`.
 
 ---
