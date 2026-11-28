@@ -275,7 +275,9 @@ En iPhone: Safari → Compartir → *Agregar a pantalla de inicio*.
    Si la lectura falla, **🔄 Leer de nuevo** reintenta sin volver a elegir la foto.
    También podés **compartir una captura** desde otra app (Mercado Pago, homebanking, mail):
    **Compartir → Gastos**. La app se abre con esa imagen y la lee sola. Requiere la PWA
-   instalada en Android (en iOS el menú Compartir de Safari no soporta `share_target`).
+   instalada en Android **y abierta al menos una vez con internet**: el *service worker*
+   es quien recibe la imagen (sin él GitHub Pages contesta `405`). En iOS el menú
+   Compartir de Safari no soporta `share_target`.
 3. Revisá el aviso amarillo **“Revisá y corregí los datos extraídos antes de guardar”**.
    Los campos autocompletados quedan con borde verde hasta que los toques, y la etiqueta
    del formulario dice **“Leído del ticket”**.
@@ -398,6 +400,8 @@ secreta sino de un `idToken` firmado por Google que se valida en cada request.
 | Las fechas se corren un día | zona horaria del script o de la planilla | ambas deben ser `America/Argentina/Buenos_Aires` |
 | “No pudimos guardar el gasto” + log “Sin planilla” | `SHEET_ID` incorrecto o sin permisos | revisá el ID y que la cuenta del script tenga acceso |
 | Los cambios no se ven | falta nueva versión o caché del SW | deployá una versión nueva (`--deploymentId`) y recargá dos veces |
+| Al **Compartir → Gastos** aparece `405` | el *service worker* no está activo y el POST del `share_target` lo recibe GitHub Pages, que solo sirve GET/HEAD | abrí la app instalada una vez con internet y volvé a compartir; si sigue, reinstalá la PWA (la app avisa con un cartel amarillo si el SW no está listo) |
+| Al **Compartir → Gastos** dice “no envió ninguna imagen” | la app de origen compartió solo texto o un archivo que no es imagen | volvé a compartir la captura (el `share_target` acepta jpeg/png/webp/heic) |
 
 ## Costos
 

@@ -28,6 +28,14 @@ const MIME = {
 function startServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
+      // GitHub Pages solo sirve GET/HEAD: un POST que no intercepte el service
+      // worker responde 405. El servidor de pruebas hace lo mismo para que el
+      // caso "Compartir → Gastos" falle acá si el SW deja de interceptar.
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { 'Content-Type': 'text/plain', Allow: 'GET, HEAD' });
+        res.end('405 Not Allowed');
+        return;
+      }
       let pathname = decodeURIComponent(String(req.url || '/').split('?')[0]);
       if (pathname === '/') pathname = '/index.html';
       const file = path.join(ROOT, pathname);
@@ -513,16 +521,23 @@ const SIGN_IN = `(() => {
       const status = await new Promise((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', './share-target');
-        xhr.onload = () => resolve(xhr.status);
-        xhr.onerror = () => resolve(0);
+        xhr.onload = () => resolve({ status: xhr.status, body: xhr.responseText });
+        xhr.onerror = () => resolve({ status: 0, body: '' });
         xhr.send(form);
       });
       const key = new URL('__shared-image', new URL('./', location.href)).href;
       const cache = await caches.open('gastos-share-v1');
       const stored = await cache.match(key);
-      return { controlled: !!navigator.serviceWorker.controller, status: status, stored: !!stored, size: stored ? (await stored.blob()).size : 0 };
+      return {
+        controlled: !!navigator.serviceWorker.controller,
+        status: status.status,
+        app: status.body.indexOf('Organizador Financiero') > -1,
+        stored: !!stored,
+        size: stored ? (await stored.blob()).size : 0
+      };
     })()`);
     check('el SW intercepta el share_target y guarda la imagen', share.controlled === true && share.stored === true && share.size > 1000, JSON.stringify(share));
+    check('el POST no llega al hosting (sin 405)', share.status === 200 && share.app === true, JSON.stringify(share));
 
     const shareFlow = await cdp.eval(`(async () => {
       history.replaceState(null, '', '?debug=1&shared=1');
@@ -539,6 +554,26 @@ const SIGN_IN = `(() => {
     })()`);
     check('la imagen compartida se lee y completa el formulario', shareFlow.concepto === 'Compartida' && shareFlow.monto === '777.00', JSON.stringify(shareFlow));
     check('se limpia el cache y el ?shared=1', shareFlow.leftover === false && shareFlow.search.indexOf('shared') === -1, JSON.stringify(shareFlow));
+
+    const shareEmpty = await cdp.eval(`(async () => {
+      const result = await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', './share-target');
+        xhr.onload = () => resolve({ status: xhr.status });
+        xhr.onerror = () => resolve({ status: 0 });
+        xhr.send(new FormData());
+      });
+      history.replaceState(null, '', '?debug=1&shared=empty');
+      __OF__.state.sharedDone = false;
+      await __OF__.applyPendingShare();
+      return {
+        status: result.status,
+        message: document.getElementById('foto-status').textContent,
+        search: location.search
+      };
+    })()`);
+    check('sin archivo el POST igual lo contesta el SW (no 405)', shareEmpty.status === 200, JSON.stringify(shareEmpty));
+    check('avisa cuando la app que compartió no mandó imagen', shareEmpty.message.indexOf('no envió ninguna imagen') > -1 && shareEmpty.search.indexOf('shared') === -1, JSON.stringify(shareEmpty));
 
     console.log('Resumen del mes');
     const summary = await cdp.eval(`(async () => {
@@ -865,6 +900,12 @@ const SIGN_IN = `(() => {
     const offlineServed = await cdp.eval(`fetch('index.html', { cache: 'no-store' }).then((r) => r.text()).then((t) => t.indexOf('Gastos') > -1).catch(() => false)`);
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     check('sirve la app sin conexión desde el SW', offlineServed === true);
+
+    const shareReady = await cdp.eval(`(() => {
+      const banner = document.getElementById('share-hint');
+      return { exists: !!banner, hidden: !banner || banner.hidden, controlled: !!navigator.serviceWorker.controller };
+    })()`);
+    check('no avisa problemas al compartir cuando el SW está activo', shareReady.exists === true && shareReady.hidden === true && shareReady.controlled === true, JSON.stringify(shareReady));
 
     console.log('\n== Superficie de depuración ==');
     await cdp.send('Page.navigate', { url: 'http://127.0.0.1:' + PORT + '/index.html' });

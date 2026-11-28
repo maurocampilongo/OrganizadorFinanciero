@@ -320,6 +320,7 @@
               </div>
             </div>
           </div>
+          <div class="banner banner-warn" id="share-hint" hidden></div>
         </section>
 
         <div class="or-divider"><span>o completá los campos a mano</span></div>
@@ -399,7 +400,7 @@
 
     <footer class="footer">
       <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.11.0</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.11.1</span></span>
     </footer>
   </div>
 
@@ -426,7 +427,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.11.0';
+    const VERSION = '1.11.1';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -1406,11 +1407,71 @@
       $('offline-badge').hidden = navigator.onLine !== false;
     }
 
+    /**
+     * Registra el SW apenas carga la página (no dentro de `load`: si el script de
+     * Google tarda, el evento se atrasa y el teléfono queda sin SW). Es clave para
+     * "Compartir → Gastos": sin SW activo el POST del share_target lo contesta
+     * GitHub Pages con 405 porque solo sirve GET/HEAD.
+     */
     function registerServiceWorker() {
       if (!('serviceWorker' in navigator)) return;
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js').catch(() => { /* sin SW la app igual funciona */ });
-      });
+      let attempts = 0;
+
+      const activateIfWaiting = (worker) => {
+        if (worker && worker.state === 'installed' && navigator.serviceWorker.controller) {
+          worker.postMessage('skip-waiting');
+        }
+      };
+
+      const register = () => {
+        navigator.serviceWorker
+          .register('sw.js', { updateViaCache: 'none' })
+          .then((registration) => {
+            activateIfWaiting(registration.waiting);
+            registration.addEventListener('updatefound', () => {
+              const worker = registration.installing;
+              if (!worker) return;
+              worker.addEventListener('statechange', () => activateIfWaiting(worker));
+            });
+            registration.update().catch(() => { /* seguimos con la versión activa */ });
+          })
+          .catch(() => {
+            // Reintentos por si el primer arranque quedó sin red.
+            attempts += 1;
+            if (attempts <= 3) setTimeout(register, 1500 * attempts);
+          });
+      };
+
+      register();
+      window.addEventListener('online', register);
+    }
+
+    /**
+     * Si el service worker no llega a activarse, "Compartir → Gastos" termina en un
+     * 405 (lo responde GitHub Pages, que solo sirve GET/HEAD). Avisamos ANTES de que
+     * el usuario lo descubra desde el menú Compartir de otra app.
+     */
+    function watchShareReadiness() {
+      const banner = $('share-hint');
+      if (!banner) return;
+
+      if (!('serviceWorker' in navigator)) {
+        banner.textContent = 'Compartir desde otras apps requiere Android: instalá la app desde Chrome.';
+        banner.hidden = false;
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        banner.textContent = 'Compartir desde otras apps todavía no está listo. Cerrá la app y volvé a abrirla con internet; si sigue igual, reinstalala.';
+        banner.hidden = false;
+      }, 10000);
+
+      navigator.serviceWorker.ready
+        .then(() => {
+          clearTimeout(timer);
+          banner.hidden = true;
+        })
+        .catch(() => { /* el aviso queda a cargo del timer */ });
     }
 
     function exposeDebugHook() {
@@ -1465,7 +1526,8 @@
     async function applyPendingShare() {
       if (state.sharedDone) return;
       const params = new URLSearchParams(location.search);
-      if (params.get('shared') !== '1') return;
+      const shared = params.get('shared');
+      if (!shared) return;
       state.sharedDone = true;
 
       try {
@@ -1474,12 +1536,17 @@
         history.replaceState(null, '', location.pathname + (query ? '?' + query : ''));
       } catch (err) { /* ignorado */ }
 
-      setFotoStatus('Foto recibida. Leyendo el ticket…');
       const file = await takeSharedImage();
       if (!file) {
-        setFotoStatus('No encontramos la imagen compartida. Probá de nuevo.', 'error');
+        setFotoStatus(
+          shared === 'empty'
+            ? 'La app que compartió no envió ninguna imagen. Probá desde Compartir → Gastos eligiendo la captura otra vez.'
+            : 'No encontramos la imagen compartida. Probá de nuevo.',
+          'error'
+        );
         return;
       }
+      setFotoStatus('Foto recibida. Leyendo el ticket…');
       await handleFile(file);
     }
 
@@ -1657,6 +1724,7 @@
       restoreSession();
       initAuth();
       registerServiceWorker();
+      watchShareReadiness();
 
       $('btn-logout').addEventListener('click', logout);
       $('expense-form').addEventListener('submit', onSubmit);

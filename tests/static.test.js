@@ -77,6 +77,15 @@ check('appsscript scopes sheets + external_request', appsscript.oauthScopes.incl
 check('sw.js referencia archivos existentes', ['index.html','manifest.json','icons/icon-192.png','icons/icon-512.png','icons/maskable-192.png','icons/maskable-512.png'].every((f) => fs.existsSync(path.join(root, 'frontend', f))));
 check('sw.js no cachea script.google.com', /url.origin !== self.location.origin/.test(fs.readFileSync(path.join(root, 'frontend/sw.js'), 'utf8')));
 
+// Regresión del error 405 al compartir: si el service worker no intercepta el
+// POST del share_target, GitHub Pages (solo GET/HEAD) devuelve 405.
+const sw = fs.readFileSync(path.join(root, 'frontend/sw.js'), 'utf8');
+check('sw.js atiende el share_target con o sin barra final', /SHARE_PATH = \/.+share-target/.test(sw) && /SHARE_PATH\.test\(url\.pathname\)/.test(sw));
+check('sw.js responde al share_target con ?shared=empty si no hay imagen', /handleShareTarget/.test(sw) && /shared=empty/.test(sw));
+check('sw.js no deja el POST sin respuesta', /event\.respondWith\(/.test(sw) && /Response\.redirect\(/.test(sw));
+check('el SW se registra apenas carga (no en el evento load)', /serviceWorker\s*\n?\s*\.register\('sw\.js'/.test(inline[0][2]) && !/window\.addEventListener\('load'/.test(inline[0][2]));
+check('la app explica el ?shared=empty', /shared === 'empty'/.test(inline[0][2]) && /no envió ninguna imagen/.test(inline[0][2]));
+
 console.log('== Seguridad estatica ==');
 check('CSP presente', /Content-Security-Policy/.test(html));
 check('CSP permite GIS script', /script-src[^;]*https:\/\/accounts\.google\.com\/gsi\/client/.test(html));
