@@ -245,7 +245,12 @@
     .status.ok { color: var(--ok); }
     .status.error { color: var(--err); }
 
-    .footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; }
+    .footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; }
+    .footer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .footer .ghost { min-height: 44px; }
+    .footer-status { flex: 1 1 100%; min-height: 1.2em; margin: 0; font-size: 0.78rem; color: var(--muted); }
+    .footer-status.ok { color: var(--ok); }
+    .footer-status.error { color: var(--err); }
 
     [hidden] { display: none !important; }
 
@@ -399,8 +404,12 @@
     </main>
 
     <footer class="footer">
-      <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.11.1</span></span>
+      <div class="footer-actions">
+        <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
+        <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
+      </div>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.12.0</span></span>
+      <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
 
@@ -427,7 +436,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.11.1';
+    const VERSION = '1.12.0';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -449,9 +458,13 @@
       undoTimer: null,
       actionDone: false,
       sharedDone: false,
+      updatePending: false,
       editing: null,
       fromTicket: false
     };
+
+    // Registro del service worker: lo usa el botón "Buscar actualización".
+    let swRegistration = null;
 
     const $ = (id) => document.getElementById(id);
 
@@ -1427,6 +1440,7 @@
         navigator.serviceWorker
           .register('sw.js', { updateViaCache: 'none' })
           .then((registration) => {
+            swRegistration = registration;
             activateIfWaiting(registration.waiting);
             registration.addEventListener('updatefound', () => {
               const worker = registration.installing;
@@ -1441,6 +1455,12 @@
             if (attempts <= 3) setTimeout(register, 1500 * attempts);
           });
       };
+
+      // Cuando el botón "Buscar actualización" activa la versión nueva, recargamos
+      // (así el shell que se ve es el que acaba de bajar).
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (state.updatePending) hardReload();
+      });
 
       register();
       window.addEventListener('online', register);
@@ -1474,6 +1494,91 @@
         .catch(() => { /* el aviso queda a cargo del timer */ });
     }
 
+    function setUpdateStatus(message, kind) {
+      setStatus($('update-status'), message, kind);
+    }
+
+    /** Recarga salteando la caché HTTP de GitHub Pages (que dura hasta 10 minutos). */
+    function hardReload() {
+      const url = new URL(location.href);
+      url.searchParams.set('v', String(Date.now()));
+      location.replace(url.href);
+    }
+
+    /** Quita el ?v=... que agrega "Buscar actualización" al recargar. */
+    function cleanVersionParam() {
+      const params = new URLSearchParams(location.search);
+      if (!params.has('v')) return;
+      params.delete('v');
+      const query = params.toString();
+      try {
+        history.replaceState(null, '', location.pathname + (query ? '?' + query : '') + location.hash);
+      } catch (err) { /* ignorado */ }
+    }
+
+    /**
+     * Botón "Buscar actualización": pide sw.js salteando la caché, activa la versión
+     * nueva y recarga. Sirve para la PWA instalada, que puede quedarse con el shell
+     * viejo aunque GitHub Pages ya tenga la versión nueva.
+     */
+    async function forceUpdate() {
+      const button = $('btn-update');
+      if (!('serviceWorker' in navigator)) {
+        setUpdateStatus('Recargando…');
+        hardReload();
+        return;
+      }
+      if (button) button.disabled = true;
+      setUpdateStatus('Buscando actualización…');
+
+      // El registro puede no estar resuelto todavía (recién abriste la app).
+      let registration = swRegistration;
+      if (!registration) {
+        try {
+          registration = await navigator.serviceWorker.getRegistration();
+        } catch (err) { registration = null; }
+      }
+      if (!registration) {
+        try {
+          registration = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+          swRegistration = registration;
+        } catch (err) {
+          setUpdateStatus('No pudimos activar el modo offline. Revisá la conexión y reintentá.', 'error');
+          if (button) button.disabled = false;
+          return;
+        }
+      }
+
+      try {
+        await registration.update();
+      } catch (err) {
+        setUpdateStatus('No pudimos buscar la actualización. Revisá la conexión y reintentá.', 'error');
+        if (button) button.disabled = false;
+        return;
+      }
+
+      const worker = registration.waiting || registration.installing;
+      if (!worker) {
+        setUpdateStatus('Ya tenés la última versión (v' + VERSION + ').', 'ok');
+        if (button) button.disabled = false;
+        return;
+      }
+
+      state.updatePending = true;
+      setUpdateStatus('Descargando la versión nueva…');
+      const activate = () => {
+        if (worker.state === 'installed' || worker.state === 'activated') worker.postMessage('skip-waiting');
+      };
+      worker.addEventListener('statechange', activate);
+      activate();
+
+      setTimeout(() => {
+        if (!state.updatePending) return;
+        setUpdateStatus('La versión nueva se activa al cerrar la app. Si no cambia, reinstalala.', 'error');
+        if (button) button.disabled = false;
+      }, 12000);
+    }
+
     function exposeDebugHook() {
       // Solo con ?debug=1: sirve para las pruebas automatizadas.
       window.__OF__ = {
@@ -1503,6 +1608,8 @@
         setBusy: setBusy,
         api: api,
         handleCredential: handleCredential,
+        forceUpdate: forceUpdate,
+        cleanVersionParam: cleanVersionParam,
         logout: logout
       };
     }
@@ -1707,6 +1814,7 @@
     }
 
     function init() {
+      cleanVersionParam();
       $('version-label').textContent = 'v' + VERSION;
 
       fillSelect($('categoria'), APP_CONFIG.CATEGORIAS);
@@ -1726,6 +1834,7 @@
       registerServiceWorker();
       watchShareReadiness();
 
+      $('btn-update').addEventListener('click', forceUpdate);
       $('btn-logout').addEventListener('click', logout);
       $('expense-form').addEventListener('submit', onSubmit);
       $('btn-force-save').addEventListener('click', () => saveExpense(true));
