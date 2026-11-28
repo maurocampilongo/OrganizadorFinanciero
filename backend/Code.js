@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.11.0';
+var VERSION = '1.12.0';
 
 /**
  * Valores de referencia.
@@ -403,7 +403,7 @@ function doPost(e) {
 
     var action = typeof body.action === 'string' ? body.action.trim() : '';
     if (action === 'ping') return ok_({ version: VERSION });
-    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio', 'saveCategoria', 'deleteCategoria'];
+    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio', 'saveCategoria', 'deleteCategoria', 'diag'];
     if (actions.indexOf(action) === -1) {
       return fail_('BAD_REQUEST', 'Acción desconocida.');
     }
@@ -424,12 +424,11 @@ function doPost(e) {
 
     // Categorías, personas y comercios memorizados: la app los toma al iniciar sesión.
     if (action === 'meta') {
-      return ok_({
-        version: VERSION,
-        categories: readCategorias_(),
-        people: CONFIG.PEOPLE,
-        comercios: readComercios_()
-      });
+      var categories = CONFIG.CATEGORIES.slice();
+      try { categories = readCategorias_(); } catch (err) { /* fallback */ }
+      var comercios = [];
+      try { comercios = readComercios_(); } catch (err) { /* la app sigue andando */ }
+      return ok_({ version: VERSION, categories: categories, people: CONFIG.PEOPLE, comercios: comercios });
     }
 
     // Mapeo CUIT/CUIL/DNI -> nombre y categoría (se administra desde la planilla o la app).
@@ -438,6 +437,7 @@ function doPost(e) {
     if (action === 'deleteComercio') return handleDeleteComercio_(body);
     if (action === 'saveCategoria') return handleSaveCategoria_(body);
     if (action === 'deleteCategoria') return handleDeleteCategoria_(body);
+    if (action === 'diag') return handleDiag_();
 
     if (action === 'extract') {
       if (rateLimited_('extract:' + auth.email, 15, 60)) {
@@ -1535,6 +1535,49 @@ function handleDeleteCategoria_(body) {
   } catch (err) {
     return fail_('INTERNAL', 'No pudimos borrar la categoría. Reintentá.', 'categoria: ' + (err && err.stack ? err.stack : err));
   }
+}
+
+/** Mensaje corto y sin secretos para diagnósticos. */
+function shortError_(err) {
+  var text = err && err.message ? err.message : String(err || '');
+  return redact_(text).replace(/\s+/g, ' ').slice(0, 180);
+}
+
+/**
+ * Diagnóstico desde la app: qué ve el script en la planilla. No expone importes
+ * ni conceptos; sirve para entender un fallo (hojas, categorías, comercios).
+ */
+function handleDiag_() {
+  var report = { version: VERSION, hojas: [], categorias: [], comercios: 0, problemas: [] };
+
+  try {
+    var ss = getSpreadsheet_();
+    report.sheetId = maskId_(ss.getId());
+    report.hojas = ss.getSheets().map(function (sheet) { return sheet.getName(); });
+  } catch (err) {
+    report.problemas.push('planilla: ' + shortError_(err));
+  }
+
+  try {
+    report.categorias = readCategorias_();
+    report.categoriasHoja = getCategoriasSheet_().getName();
+  } catch (err) {
+    report.problemas.push('categorias: ' + shortError_(err));
+  }
+
+  try {
+    report.comercios = readComercios_().length;
+  } catch (err) {
+    report.problemas.push('comercios: ' + shortError_(err));
+  }
+
+  try {
+    report.gastos = Math.max(0, getSheet_().getLastRow() - 1);
+  } catch (err) {
+    report.problemas.push('gastos: ' + shortError_(err));
+  }
+
+  return ok_(report);
 }
 
 /* ============================================================================

@@ -1143,6 +1143,20 @@ check('deleteCategoria no permite quedarse sin categorías', () => {
   metaCategorias();
 });
 
+check('diag informa hojas, categorías y comercios sin exponer importes', () => {
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  const res = post({ action: 'diag', idToken: validToken() });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.version, VERSION);
+  assert.ok(res.json.hojas.indexOf(CONFIG.SHEET_NAME) > -1, res.text);
+  assert.ok(res.json.hojas.indexOf(CONFIG.CATEGORIAS_SHEET) > -1, res.text);
+  assert.ok(res.json.categorias.length >= 1);
+  assert.strictEqual(typeof res.json.comercios, 'number');
+  assert.deepStrictEqual(res.json.problemas, []);
+  assert.ok(res.text.indexOf('1500') === -1, 'no debe mostrar importes');
+});
+
 check('las acciones de categorías exigen token', () => {
   resetCounters();
   tokeninfoResponse = { code: 400, body: '{}' };
