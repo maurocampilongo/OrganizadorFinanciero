@@ -14,7 +14,11 @@
  */
 'use strict';
 
-const CACHE_NAME = 'gastos-shell-v14';
+// Se mantiene sincronizada con VERSION de index.html (tests/static lo verifica).
+// Incluirla en el nombre del cache hace que CADA release cambie sw.js: así el
+// chequeo de actualización (incluso el de versiones viejas del botón) lo detecta.
+const SHELL_VERSION = '1.14.1';
+const CACHE_NAME = 'gastos-shell-v' + SHELL_VERSION;
 const SHARE_CACHE = 'gastos-share-v1';
 const SHARE_KEY = new URL('__shared-image', self.registration.scope).href;
 const SHARE_PATH = /\/share-target\/?$/;
