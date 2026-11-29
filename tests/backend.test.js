@@ -1458,6 +1458,75 @@ check('procesarMails explica si Gmail no está autorizado', () => {
   mailState.fail = false;
 });
 
+say('\n== Pendientes de mails (app) ==');
+
+function resetPendientes() {
+  const i = spreadsheets.findIndex((s) => s.name === CONFIG.PENDIENTES_SHEET);
+  if (i > 0) spreadsheets.splice(i, 1);
+}
+
+check('pendientes lista solo lo que está en estado pendiente', () => {
+  resetPendientes();
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  mailState.threads = [
+    makeThread([makeMail('x@galicia.com', 'Movimiento Galicia Pagaste: $1.000', 'EN KIOSCO', null, 'p1')]),
+    makeThread([makeMail('x@galicia.com', 'Movimiento Galicia ¡Recibiste plata!', 'te envió $50', null, 'p2')])
+  ];
+  geminiQueue = [
+    geminiWith({ fecha: '2026-11-27', concepto: 'Kiosco', monto: 1000, categoria: 'Otros', persona: 'Mauro' }),
+    geminiWith({ fecha: '2026-11-27', concepto: 'No es un gasto', monto: 0, categoria: 'Otros', persona: 'Mauro' })
+  ];
+  procesarMails();
+  mailState.threads = [];
+
+  const res = post({ action: 'pendientes', idToken: validToken() });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.pendientes.length, 1, res.text);
+  assert.strictEqual(res.json.pendientes[0].concepto, 'Kiosco');
+  assert.strictEqual(res.json.pendientes[0].monto, 1000);
+  assert.strictEqual(res.json.pendientes[0].categoria, 'Otros');
+});
+
+check('confirmarPendiente guarda en Gastos y no se puede repetir', () => {
+  const lista = post({ action: 'pendientes', idToken: validToken() }).json.pendientes;
+  const row = lista[0].row;
+  const antes = gastosSheet().getLastRow();
+
+  const res = post({ action: 'confirmarPendiente', idToken: validToken(), row: row });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(gastosSheet().getLastRow(), antes + 1);
+  assert.strictEqual(gastosSheet().getCell(gastosSheet().getLastRow(), 2), 'Kiosco');
+  assert.deepStrictEqual(res.json.pendientes, []);
+
+  const otra = post({ action: 'confirmarPendiente', idToken: validToken(), row: row });
+  assert.strictEqual(otra.json.error, 'CONFLICT');
+  assert.strictEqual(gastosSheet().getLastRow(), antes + 1);
+});
+
+check('descartarPendiente no toca Gastos', () => {
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  mailState.threads = [makeThread([makeMail('x@uber.com', 'Tu viaje', 'Total $ 3.450,00', null, 'p3')])];
+  geminiQueue = [geminiWith({ fecha: '2026-11-28', concepto: 'Uber', monto: 3450, categoria: 'Transporte', persona: 'Mauro' })];
+  procesarMails();
+  mailState.threads = [];
+
+  const lista = post({ action: 'pendientes', idToken: validToken() }).json.pendientes;
+  assert.strictEqual(lista.length, 1, JSON.stringify(lista));
+  const antes = gastosSheet().getLastRow();
+
+  const res = post({ action: 'descartarPendiente', idToken: validToken(), row: lista[0].row });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.descartado, true);
+  assert.deepStrictEqual(res.json.pendientes, []);
+  assert.strictEqual(gastosSheet().getLastRow(), antes, 'descartar no debe guardar');
+});
+
 say('\n== Auditoría y diagnóstico ==');
 
 check('auditSheet detecta problemas sin exponer importes ni conceptos', () => {

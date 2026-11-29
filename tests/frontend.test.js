@@ -682,6 +682,56 @@ const SIGN_IN = `(() => {
     })()`);
     check('no acepta categorías de una letra', catInvalid.status.indexOf('2 letras') > -1 && catInvalid.input === 'X', JSON.stringify(catInvalid));
 
+    console.log('\n== Pendientes de mails ==');
+    const pend = await cdp.eval(`(async () => {
+      window.__responses.push({
+        ok: true,
+        pendientes: [
+          { row: 2, fecha: '2026-11-28', concepto: 'Tienda de Café', monto: 46000, categoria: 'Salidas', persona: 'Mauro', origen: 'Movimiento Galicia Pagaste' },
+          { row: 3, fecha: '2026-11-27', concepto: 'PedidosYa', monto: 1191, categoria: 'Salidas', persona: 'Mauro', origen: 'Movimiento Galicia Pagaste' }
+        ]
+      });
+      await __OF__.loadPendientes();
+      return {
+        visible: !document.getElementById('pendientes-card').hidden,
+        count: document.getElementById('pendientes-count').textContent,
+        items: document.querySelectorAll('#pendientes-list li').length,
+        first: document.querySelector('#pendientes-list .r-concept').textContent
+      };
+    })()`);
+    check('muestra los pendientes de mails', pend.visible === true && pend.count === '2' && pend.items === 2 && pend.first.indexOf('Tienda de Café') > -1, JSON.stringify(pend));
+
+    const confirmar = await cdp.eval(`(async () => {
+      window.__responses.push({ ok: true, row: 77, pendientes: [{ row: 3, fecha: '2026-11-27', concepto: 'PedidosYa', monto: 1191, categoria: 'Salidas', persona: 'Mauro' }] });
+      document.querySelector('#pendientes-list li .r-edit').click();
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('pendientes-status').textContent.indexOf('Guardado') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        body: JSON.parse(window.__lastCall('confirmarPendiente').options.body),
+        status: document.getElementById('pendientes-status').textContent,
+        count: document.getElementById('pendientes-count').textContent,
+        items: document.querySelectorAll('#pendientes-list li').length
+      };
+    })()`);
+    check('confirmar envía la fila y actualiza la lista', confirmar.body.row === 2 && confirmar.status.indexOf('fila 77') > -1 && confirmar.count === '1' && confirmar.items === 1, JSON.stringify(confirmar));
+
+    const descartar = await cdp.eval(`(async () => {
+      window.__responses.push({ ok: true, descartado: true, pendientes: [] });
+      document.querySelector('#pendientes-list li .r-del').click();
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('pendientes-card').hidden === false) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        body: JSON.parse(window.__lastCall('descartarPendiente').options.body),
+        hidden: document.getElementById('pendientes-card').hidden,
+        status: document.getElementById('pendientes-status').textContent
+      };
+    })()`);
+    check('descartar no guarda y oculta la tarjeta', descartar.body.row === 3 && descartar.hidden === true && descartar.status.indexOf('Descartado') > -1, JSON.stringify(descartar));
+
     console.log('\n== Leer / arrastrar / quitar foto ==');
     console.log('Gasto compartido');
     const shared = await cdp.eval(`(async () => {

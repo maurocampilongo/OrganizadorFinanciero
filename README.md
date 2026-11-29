@@ -385,8 +385,15 @@ Ya con el permiso concedido:
 | `quitarTriggerMails()` | saca ese disparador |
 
 Los avisos de *ingreso* (“Recibiste plata”, acreditaciones, reintegros) se marcan como
-`ignorado`, igual que las publicidades. La confirmación de los `pendiente` se hace
-desde la app.
+`ignorado`, igual que las publicidades.
+
+En la app aparece la tarjeta **📥 Pendientes de mails** (arriba de “Leer un ticket”):
+**✔** guarda el gasto en la planilla (y memoriza el comercio si trae CUIT) y **🗑** lo
+descarta. La tarjeta se oculta cuando no queda nada.
+
+Para que sea automático alcanza con correr **`instalarTriggerMails()`** una vez: cada
+10 minutos busca avisos nuevos y los deja en `Pendientes`. `quitarTriggerMails()` lo
+frena.
 
 > El permiso de Gmail pide acceso al correo de la cuenta dueña del script. Se usa
 > solo para leer estos avisos y no se guarda el cuerpo de los mails.

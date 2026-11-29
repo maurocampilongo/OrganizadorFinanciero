@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.14.0';
+var VERSION = '1.15.0';
 
 /**
  * Valores de referencia.
@@ -432,7 +432,8 @@ function doPost(e) {
 
     var action = typeof body.action === 'string' ? body.action.trim() : '';
     if (action === 'ping') return ok_({ version: VERSION });
-    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio', 'saveCategoria', 'deleteCategoria', 'diag'];
+    var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio', 'saveCategoria', 'deleteCategoria', 'diag',
+      'pendientes', 'confirmarPendiente', 'descartarPendiente'];
     if (actions.indexOf(action) === -1) {
       return fail_('BAD_REQUEST', 'Acción desconocida.');
     }
@@ -467,6 +468,11 @@ function doPost(e) {
     if (action === 'saveCategoria') return handleSaveCategoria_(body);
     if (action === 'deleteCategoria') return handleDeleteCategoria_(body);
     if (action === 'diag') return handleDiag_();
+
+    // Avisos por mail: revisar y confirmar desde la app.
+    if (action === 'pendientes') return ok_({ pendientes: readPendientes_() });
+    if (action === 'confirmarPendiente') return handleConfirmarPendiente_(body);
+    if (action === 'descartarPendiente') return handleDescartarPendiente_(body);
 
     if (action === 'extract') {
       if (rateLimited_('extract:' + auth.email, 15, 60)) {
@@ -2610,4 +2616,118 @@ function quitarTriggerMails() {
     if (trigger.getHandlerFunction() === 'procesarMails') { ScriptApp.deleteTrigger(trigger); borrados++; }
   });
   return 'Disparadores borrados: ' + borrados;
+}
+
+/** Filas pendientes (estado 'pendiente') listas para mostrar en la app. */
+function readPendientes_() {
+  var sheet = getPendientesSheet_();
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+
+  var values = sheet.getRange(2, 1, last - 1, CONFIG.PENDIENTES_HEADERS.length).getValues();
+  var categorias = readCategorias_();
+  var list = [];
+
+  values.forEach(function (row, index) {
+    if (normalizeKey_(row[8]) !== 'pendiente') return;
+    var monto = parseAmount_(row[2]);
+    if (!isFinite(monto) || monto <= 0) return;
+
+    var fecha = String(row[0] === null || row[0] === undefined ? '' : row[0]).trim();
+    if (!isValidIsoDate_(fecha)) {
+      try { fecha = Utilities.formatDate(new Date(row[0]), scriptTimeZone_(), 'yyyy-MM-dd'); } catch (err) { fecha = todayIso_(); }
+    }
+
+    list.push({
+      row: index + 2,
+      fecha: fecha,
+      concepto: cleanConcepto_(row[1]),
+      monto: monto,
+      categoria: matchFromList_(row[3], categorias) || defaultCategoria_(categorias),
+      persona: matchFromList_(row[4], CONFIG.PEOPLE) || CONFIG.PEOPLE[0],
+      origen: collapseSpaces_(row[6]).slice(0, 120)
+    });
+  });
+
+  return list.slice(0, 50);
+}
+
+function pendienteRow_(sheet, row) {
+  if (!(row >= 2 && row <= 1000000)) return { ok: false, message: 'La fila no es válida.' };
+  if (row > sheet.getLastRow()) return { ok: false, message: 'Ese aviso ya no está.' };
+  var values = sheet.getRange(row, 1, 1, CONFIG.PENDIENTES_HEADERS.length).getValues()[0];
+  if (normalizeKey_(values[8]) !== 'pendiente') return { ok: false, message: 'Ese aviso ya se procesó.' };
+  return { ok: true, values: values };
+}
+
+/** Guarda el aviso en la hoja Gastos y marca la fila como confirmada. */
+function handleConfirmarPendiente_(body) {
+  var row = Number(body.row);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_TIMEOUT_MS)) {
+    return fail_('BUSY', 'El servidor está ocupado. Reintentá en unos segundos.');
+  }
+
+  try {
+    var sheet = getPendientesSheet_();
+    var found = pendienteRow_(sheet, row);
+    if (!found.ok) return fail_('CONFLICT', found.message);
+
+    var values = found.values;
+    var parsed = parseExpense_({
+      fecha: values[0],
+      concepto: values[1],
+      monto: values[2],
+      categoria: values[3],
+      persona: values[4],
+      documento: values[5],
+      compartido: false
+    });
+    if (!parsed.ok) return fail_('BAD_REQUEST', 'No pudimos guardarlo: ' + parsed.error);
+
+    var gastos = getSheet_();
+    var nuevaFila = gastos.getLastRow() + 1;
+    var range = gastos.getRange(nuevaFila, 1, 1, CONFIG.HEADERS.length);
+    range.setNumberFormats([rowFormats_()]);
+    range.setValues([buildRowValues_({
+      fecha: parsed.fecha,
+      concepto: parsed.concepto,
+      monto: parsed.monto,
+      categoria: parsed.categoria,
+      persona: parsed.persona,
+      registro: timestamp_(),
+      compartido: parsed.compartido
+    })]);
+
+    sheet.getRange(row, 9).setValue('confirmado');
+    var comercio = parsed.documento ? learnComercio_(parsed.documento, parsed.concepto, parsed.categoria) : null;
+    SpreadsheetApp.flush();
+
+    return ok_({
+      row: nuevaFila,
+      fecha: parsed.fecha,
+      monto: parsed.monto,
+      comercio: comercio,
+      pendientes: readPendientes_()
+    });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos confirmar el aviso. Reintentá.', 'confirmar: ' + (err && err.stack ? err.stack : err));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Marca un aviso como descartado (no toca la hoja Gastos). */
+function handleDescartarPendiente_(body) {
+  var row = Number(body.row);
+  try {
+    var sheet = getPendientesSheet_();
+    var found = pendienteRow_(sheet, row);
+    if (!found.ok) return fail_('CONFLICT', found.message);
+    sheet.getRange(row, 9).setValue('descartado');
+    SpreadsheetApp.flush();
+    return ok_({ descartado: true, pendientes: readPendientes_() });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos descartar el aviso. Reintentá.', 'descartar: ' + (err && err.stack ? err.stack : err));
+  }
 }
