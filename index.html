@@ -334,6 +334,18 @@
           </div>
         </section>
 
+        <section class="card" id="pendientes-card" hidden>
+          <div class="section-head">
+            <h2 class="section-title">📥 Pendientes de mails</h2>
+            <div class="section-actions">
+              <span class="chip" id="pendientes-count">0</span>
+            </div>
+          </div>
+          <p class="section-sub">Avisos que llegaron por mail: confirmá o descartá cada uno.</p>
+          <ul class="recent" id="pendientes-list"></ul>
+          <p class="status" id="pendientes-status" role="status" aria-live="polite"></p>
+        </section>
+
         <section class="card" id="ticket-card">
           <div class="section-head">
             <h2 class="section-title">📷 Leer un ticket</h2>
@@ -442,7 +454,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.14.2</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.15.0</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -470,7 +482,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.14.2';
+    const VERSION = '1.15.0';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -496,6 +508,7 @@
       reloading: false,
       comercios: [],
       comerciosPending: [],
+      pendientes: [],
       categoriaEditando: '',
       documento: '',
       editing: null,
@@ -716,6 +729,7 @@
         setTimeout(applyPendingAction, 250);
         setTimeout(applyPendingShare, 350);
         setTimeout(loadSummary, 450);
+        setTimeout(loadPendientes, 550);
         setTimeout(loadMeta, 300);
       }
     }
@@ -1806,6 +1820,10 @@
         fetchPublishedVersion: fetchPublishedVersion,
         autoUpdateOnLoad: autoUpdateOnLoad,
         cleanVersionParam: cleanVersionParam,
+        loadPendientes: loadPendientes,
+        renderPendientes: renderPendientes,
+        confirmarPendiente: confirmarPendiente,
+        descartarPendiente: descartarPendiente,
         renderComercios: renderComercios,
         renderCategorias: renderCategorias,
         submitCatForm: submitCatForm,
@@ -1875,6 +1893,101 @@
         }).format(amount);
       } catch (err) {
         return '$ ' + amount.toFixed(2);
+      }
+    }
+
+    /* ======================================================================
+     * Pendientes de mails (avisos que llegan por correo)
+     * ==================================================================== */
+
+    function setPendientesStatus(message, kind) {
+      setStatus($('pendientes-status'), message, kind);
+    }
+
+    function renderPendientes() {
+      const card = $('pendientes-card');
+      const list = $('pendientes-list');
+      if (!card || !list) return;
+
+      list.replaceChildren();
+      $('pendientes-count').textContent = String(state.pendientes.length);
+      card.hidden = state.pendientes.length === 0;
+
+      state.pendientes.forEach((item) => {
+        const li = document.createElement('li');
+        const date = document.createElement('span');
+        date.className = 'r-date';
+        const iso = String(item.fecha || '');
+        date.textContent = iso.slice(8, 10) + '/' + iso.slice(5, 7);
+
+        const concept = document.createElement('span');
+        concept.className = 'r-concept';
+        concept.textContent = (item.concepto || '(sin concepto)') + ' · ' + (item.categoria || '');
+        concept.title = item.origen || '';
+
+        const amount = document.createElement('span');
+        amount.className = 'r-amount';
+        amount.textContent = money(item.monto, 2);
+
+        const ok = document.createElement('button');
+        ok.type = 'button';
+        ok.className = 'r-edit';
+        ok.setAttribute('aria-label', 'Confirmar ' + (item.concepto || 'aviso'));
+        ok.textContent = '✔';
+        ok.addEventListener('click', () => confirmarPendiente(item));
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'r-del';
+        remove.setAttribute('aria-label', 'Descartar ' + (item.concepto || 'aviso'));
+        remove.textContent = '🗑';
+        remove.addEventListener('click', () => descartarPendiente(item));
+
+        li.appendChild(date);
+        li.appendChild(concept);
+        li.appendChild(amount);
+        li.appendChild(ok);
+        li.appendChild(remove);
+        list.appendChild(li);
+      });
+    }
+
+    async function loadPendientes() {
+      if (!state.token) return;
+      try {
+        const data = await api('pendientes', {}, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.pendientes = Array.isArray(data.pendientes) ? data.pendientes : [];
+        renderPendientes();
+      } catch (err) {
+        // Si el backend todavía no tiene la acción, no molestamos.
+      }
+    }
+
+    async function confirmarPendiente(item) {
+      if (!item || !state.token) return;
+      setPendientesStatus('Guardando “' + (item.concepto || 'aviso') + '”…');
+      try {
+        const data = await api('confirmarPendiente', { row: item.row }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.pendientes = Array.isArray(data.pendientes) ? data.pendientes : state.pendientes.filter((p) => p.row !== item.row);
+        renderPendientes();
+        buzz(30);
+        setPendientesStatus('Guardado ✔' + (data.row ? ' (fila ' + data.row + ')' : '') +
+          (data.comercio && data.comercio.nuevo ? ' · Comercio memorizado: ' + data.comercio.nombre : ''), 'ok');
+        loadSummary();
+      } catch (err) {
+        setPendientesStatus('No pudimos guardar el aviso. ' + describeError(err), 'error');
+      }
+    }
+
+    async function descartarPendiente(item) {
+      if (!item || !state.token) return;
+      try {
+        const data = await api('descartarPendiente', { row: item.row }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.pendientes = Array.isArray(data.pendientes) ? data.pendientes : state.pendientes.filter((p) => p.row !== item.row);
+        renderPendientes();
+        setPendientesStatus('Descartado.', 'ok');
+      } catch (err) {
+        setPendientesStatus('No pudimos descartar el aviso. ' + describeError(err), 'error');
       }
     }
 
