@@ -380,12 +380,18 @@ Ya con el permiso concedido:
 |---|---|
 | `diagMails()` | remitentes, asuntos y 5 muestras (sin IA) |
 | `diagMails(true)` | además prueba la lectura con IA en 3 avisos |
+| `diagFiltros()` | cuenta cuántos mails trae cada fuente en 90 días y marca las que no usás |
 | `procesarMails()` | interpreta los avisos nuevos y los deja en la hoja **`Pendientes`** (`pendiente` / `ignorado`); no repite mails |
 | `instalarTriggerMails()` | corre `procesarMails()` cada 10 minutos |
 | `quitarTriggerMails()` | saca ese disparador |
 
 Los avisos de *ingreso* (“Recibiste plata”, acreditaciones, reintegros) se marcan como
 `ignorado`, igual que las publicidades.
+
+Qué mails se miran se edita en la hoja **`Fuentes`** (`Patrón | Activo | Mails | Último | Notas`):
+poné `FALSE` en **Activo** para dejar de mirar una fuente, o agregá una fila con tu patrón de Gmail
+(ej.: `from:banco.com`). `CONFIG.MAIL_FILTROS` es solo la semilla inicial; `diagFiltros()` completa
+las columnas *Mails* y *Último* y sugiere cuáles desactivar.
 
 En la app aparece la tarjeta **📥 Pendientes de mails** (arriba de “Leer un ticket”):
 
@@ -407,6 +413,8 @@ frena.
 
 > El permiso de Gmail pide acceso al correo de la cuenta dueña del script. Se usa
 > solo para leer estos avisos y no se guarda el cuerpo de los mails.
+
+> La app tiene una sección **❓ Cómo funciona** al pie, con el resumen de todo esto.
 
 ## Personalización
 
