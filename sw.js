@@ -17,7 +17,7 @@
 // Se mantiene sincronizada con VERSION de index.html (tests/static lo verifica).
 // Incluirla en el nombre del cache hace que CADA release cambie sw.js: así el
 // chequeo de actualización (incluso el de versiones viejas del botón) lo detecta.
-const SHELL_VERSION = '1.15.0';
+const SHELL_VERSION = '1.16.0';
 const CACHE_NAME = 'gastos-shell-v' + SHELL_VERSION;
 const SHARE_CACHE = 'gastos-share-v1';
 const SHARE_KEY = new URL('__shared-image', self.registration.scope).href;
