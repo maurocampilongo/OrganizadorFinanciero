@@ -783,6 +783,17 @@ const SIGN_IN = `(() => {
     })()`);
     check('descartar no guarda y oculta la tarjeta', descartar.body.row === 5 && descartar.hidden === true && descartar.status.indexOf('Descartado') > -1, JSON.stringify(descartar));
 
+    console.log('\n== Ayuda en la app ==');
+    const ayuda = await cdp.eval(`(() => {
+      const card = document.getElementById('ayuda-card');
+      if (!card) return { exists: false };
+      card.open = true;
+      const texto = card.textContent || '';
+      const claves = ['Cargar un gasto', 'Comercios conocidos', 'Categorías', 'Pendientes de mails', 'Buscar actualización'];
+      return { exists: true, abierto: card.open, encontradas: claves.filter((k) => texto.indexOf(k) > -1).length };
+    })()`);
+    check('la app tiene la sección "Cómo funciona"', ayuda.exists === true && ayuda.abierto === true && ayuda.encontradas === 5, JSON.stringify(ayuda));
+
     console.log('\n== Leer / arrastrar / quitar foto ==');
     console.log('Gasto compartido');
     const shared = await cdp.eval(`(async () => {

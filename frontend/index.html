@@ -207,6 +207,15 @@
     .recent .r-edit { background: transparent; border: 0; color: var(--muted); font-size: 1rem; padding: 8px 8px; cursor: pointer; border-radius: 8px; }
     .recent .r-doc { color: var(--muted); font-size: 0.72rem; min-width: 92px; font-variant-numeric: tabular-nums; }
     .recent .r-cat { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+    .help-card { padding: 14px 16px; }
+    .help-card summary { cursor: pointer; font-weight: 650; font-size: 0.95rem; list-style: none; }
+    .help-card summary::-webkit-details-marker { display: none; }
+    .help-card summary::after { content: '＋'; float: right; color: var(--muted); }
+    .help-card[open] summary::after { content: '－'; }
+    .help-body { margin-top: 10px; color: var(--muted); font-size: 0.85rem; line-height: 1.55; }
+    .help-body h3 { margin: 12px 0 4px; font-size: 0.82rem; color: var(--text); }
+    .help-body p { margin: 0 0 6px; }
+    .help-body li { margin-bottom: 4px; }
     .pend-item { flex-direction: column; align-items: stretch; gap: 8px; }
     .pend-top { display: flex; align-items: center; gap: 8px; }
     .pend-actions { display: flex; align-items: center; gap: 6px; }
@@ -454,6 +463,38 @@
             </div>
           </form>
         </section>
+        <details class="card help-card" id="ayuda-card">
+          <summary>❓ Cómo funciona</summary>
+          <div class="help-body">
+            <h3>📷 Cargar un gasto</h3>
+            <p>Sacá la foto con <strong>Foto del ticket</strong> (o arrastrala / pegala con Ctrl+V) y la IA completa
+            fecha, concepto, monto, categoría y quién. También desde otra app: <strong>Compartir → Gastos</strong>.</p>
+
+            <h3>🏪 Comercios conocidos</h3>
+            <p>Si el ticket trae CUIT/CUIL/DNI, la app recuerda el <strong>nombre y la categoría</strong> que elegiste
+            para ese comercio y los completa sola la próxima vez. Se ven en <strong>Detalle → Comercios conocidos</strong>.</p>
+
+            <h3>🏷️ Categorías</h3>
+            <p>Se agregan, renombran y borran en <strong>Detalle → Categorías</strong> (o en la hoja <em>Categorías</em>).
+            Al renombrar, también se actualizan los gastos ya cargados.</p>
+
+            <h3>📥 Pendientes de mails</h3>
+            <p>Los avisos de banco/tarjeta/Uber/PedidosYa entran solos cada 10 minutos y quedan acá para revisar:</p>
+            <ul>
+              <li><strong>lista desplegable</strong>: cambiar la categoría (se recuerda para ese comercio)</li>
+              <li><strong>✏️</strong>: editar todo en el formulario y guardar</li>
+              <li><strong>✔</strong>: guardar directo · <strong>🗑</strong>: descartar</li>
+            </ul>
+            <p>Qué mails se miran se edita en la hoja <em>Fuentes</em> (columna <strong>Activo</strong>: TRUE/FALSE).</p>
+
+            <h3>🔄 Actualizar la app</h3>
+            <p>Botón <strong>Buscar actualización</strong> al pie: compara la versión publicada y recarga.</p>
+
+            <h3>📊 Dónde queda todo</h3>
+            <p>En tu Google Sheet: <em>Gastos</em> (los gastos), <em>Comercios</em> (alias y categorías),
+            <em>Categorías</em> (la lista), <em>Pendientes</em> (avisos de mail) y <em>Fuentes</em> (qué mails se miran).</p>
+          </div>
+        </details>
       </div>
     </main>
 
@@ -462,7 +503,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.16.0</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.17.0</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -490,7 +531,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.16.0';
+    const VERSION = '1.17.0';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';

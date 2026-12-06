@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.16.1';
+var VERSION = '1.17.0';
 
 /**
  * Valores de referencia.
@@ -96,6 +96,9 @@ var CONFIG = {
     'from:uala.com.ar',
     'from:cuenta-dni.com.ar'
   ],
+  // Hoja donde se editan las fuentes (patrones de Gmail) sin tocar el código.
+  FUENTES_SHEET: 'Fuentes',
+  FUENTES_HEADERS: ['Patrón', 'Activo', 'Mails', 'Último', 'Notas'],
   PENDIENTES_SHEET: 'Pendientes',
   PENDIENTES_HEADERS: ['Fecha', 'Concepto', 'Monto', 'Categoría', 'Quién', 'Documento', 'Origen', 'MailId', 'Estado', 'Recibido'],
   MAIL_MAX_TEXTO: 4000,
@@ -2340,7 +2343,7 @@ function mailQuery_(dias) {
   var base = ensureString_(setting_('MAIL_QUERY'));
   if (base.indexOf('newer_than:') > -1) return base;
 
-  var filtros = base || (CONFIG.MAIL_FILTROS || []).join(' OR ');
+  var filtros = base || readFuentes_().join(' OR ');
   return 'newer_than:' + ventana + 'd -in:spam -in:trash' + (filtros ? ' (' + filtros + ')' : '');
 }
 
@@ -2857,4 +2860,145 @@ function handleResolverPendiente_(body) {
   } catch (err) {
     return fail_('INTERNAL', 'No pudimos actualizar el aviso. Reintentá.', 'resolver: ' + (err && err.stack ? err.stack : err));
   }
+}
+
+/* ============================================================================
+ * 9. Fuentes de mails: qué patrones de Gmail se miran (hoja "Fuentes")
+ * ========================================================================== */
+
+function getFuentesSheet_() {
+  var spreadsheet = getSpreadsheet_();
+  var sheet = spreadsheet.getSheetByName(CONFIG.FUENTES_SHEET);
+  var created = false;
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(CONFIG.FUENTES_SHEET);
+    created = true;
+  }
+  var headers = CONFIG.FUENTES_HEADERS;
+  var current = sheet.getRange(1, 1, 1, headers.length).getValues()[0].map(function (cell) {
+    return String(cell === null || cell === undefined ? '' : cell).trim();
+  });
+  var matches = headers.every(function (header, index) { return current[index] === header; });
+
+  if (created || !matches) {
+    var headerRange = sheet.getRange(1, 1, 1, headers.length);
+    headerRange.setValues([headers]);
+    headerRange.setFontWeight('bold');
+    headerRange.setBackground('#0f1720');
+    headerRange.setFontColor('#f5b301');
+    headerRange.setNumberFormat('@');
+    sheet.getRange('A2:' + columnLetter_(headers.length)).setNumberFormat('@');
+    [320, 80, 80, 100, 220].forEach(function (width, i) {
+      if (width) sheet.setColumnWidth(i + 1, width);
+    });
+    sheet.setFrozenRows(1);
+  }
+
+  if (created || sheet.getLastRow() < 2) seedFuentes_(sheet);
+  return sheet;
+}
+
+/** Siembra la hoja con los patrones de CONFIG (todos activos). */
+function seedFuentes_(sheet) {
+  if (sheet.getLastRow() >= 2) return;
+  var filas = (CONFIG.MAIL_FILTROS || []).map(function (patron) {
+    return [sanitizeCell_(patron), 'TRUE', '', '', ''];
+  });
+  if (!filas.length) return;
+  sheet.getRange(2, 1, filas.length, CONFIG.FUENTES_HEADERS.length).setValues(filas);
+}
+
+function activo_(value) {
+  var key = normalizeKey_(value);
+  if (!key) return true; // vacío = activo
+  if (key === 'false' || key === 'no' || key === '0' || key === 'no ' || key === 'desactivado') return false;
+  return true;
+}
+
+/** Patrones activos (los que se usan en la búsqueda de Gmail). */
+function readFuentes_() {
+  var patrones = [];
+  try {
+    var sheet = getFuentesSheet_();
+    var last = sheet.getLastRow();
+    if (last >= 2) {
+      var values = sheet.getRange(2, 1, last - 1, 2).getValues();
+      values.forEach(function (row) {
+        var patron = ensureString_(row[0]);
+        if (!patron || !activo_(row[1])) return;
+        patrones.push(patron);
+      });
+    }
+  } catch (err) {
+    patrones = [];
+  }
+  if (!patrones.length) patrones = (CONFIG.MAIL_FILTROS || []).slice();
+  return patrones;
+}
+
+/**
+ * Diagnóstico de fuentes: cuántos mails trae cada patrón en los últimos N días.
+ *   diagFiltros()     -> 90 días
+ *   diagFiltros(30)   -> 30 días
+ * Actualiza las columnas "Mails" y "Último" de la hoja Fuentes.
+ */
+function diagFiltros(dias) {
+  var ventana = Number(dias) > 0 ? Number(dias) : 90;
+  var lines = ['== Diagnóstico de fuentes de mails (' + ventana + ' días) =='];
+  var problemas = [];
+  var sinUso = [];
+
+  var sheet;
+  try {
+    sheet = getFuentesSheet_();
+  } catch (err) {
+    lines.push('No pudimos abrir la hoja "' + CONFIG.FUENTES_SHEET + '": ' + shortError_(err));
+    console.log(lines.join('\n'));
+    return lines.join('\n');
+  }
+
+  var last = sheet.getLastRow();
+  var valores = last >= 2 ? sheet.getRange(2, 1, last - 1, 2).getValues() : [];
+  var resultados = [];
+
+  valores.forEach(function (row) {
+    var patron = ensureString_(row[0]);
+    if (!patron) return;
+    var activo = activo_(row[1]);
+    var cantidad = 0;
+    var ultimo = '';
+    try {
+      var threads = GmailApp.search(patron + ' newer_than:' + ventana + 'd', 0, 50);
+      cantidad = threads.length;
+      if (cantidad) {
+        var mensajes = threads[0].getMessages();
+        if (mensajes.length) ultimo = Utilities.formatDate(mensajes[mensajes.length - 1].getDate(), scriptTimeZone_(), 'yyyy-MM-dd');
+      }
+    } catch (err) {
+      problemas.push(patron + ': ' + shortError_(err));
+    }
+    resultados.push([cantidad ? String(cantidad) + (cantidad >= 50 ? '+' : '') : '0', ultimo]);
+    if (activo && !cantidad) sinUso.push(patron);
+    lines.push('  ' + (activo ? '✔' : '·') + ' ' + patron + ' → ' + (cantidad || 0) + ' mails' + (ultimo ? ' (último ' + ultimo + ')' : ''));
+  });
+
+  if (resultados.length) {
+    sheet.getRange(2, 3, resultados.length, 2).setValues(resultados);
+  }
+
+  lines.push('');
+  if (sinUso.length) {
+    lines.push('Sin uso en ' + ventana + ' días (podés poner Activo = FALSE):');
+    sinUso.forEach(function (patron) { lines.push('  - ' + patron); });
+  } else {
+    lines.push('Todas las fuentes activas trajeron mails.');
+  }
+  lines.push('');
+  lines.push('PROBLEMAS (' + problemas.length + ')');
+  problemas.forEach(function (item) { lines.push('  - ' + item); });
+  lines.push('');
+  lines.push('RESULTADO: ' + (problemas.length ? 'revisar' : 'ok'));
+
+  console.log(lines.join('\n'));
+  return lines.join('\n');
 }

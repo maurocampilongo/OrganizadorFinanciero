@@ -243,10 +243,20 @@ global.ScriptApp = {
   })
 };
 
-const mailState = { threads: [], fail: false };
+const mailState = { threads: [], fail: false, porConsulta: null };
 global.GmailApp = {
   getInboxUnreadCount: () => { if (mailState.fail) throw new Error('no auth'); return 0; },
-  search: () => { if (mailState.fail) throw new Error('no auth'); return mailState.threads; }
+  search: (query) => {
+    if (mailState.fail) throw new Error('no auth');
+    if (mailState.porConsulta) {
+      const claves = Object.keys(mailState.porConsulta);
+      for (let i = 0; i < claves.length; i++) {
+        if (String(query).indexOf(claves[i]) > -1) return mailState.porConsulta[claves[i]];
+      }
+      return [];
+    }
+    return mailState.threads;
+  }
 };
 
 function makeMail(from, subject, body, date, id) {
@@ -1605,6 +1615,64 @@ check('resolverPendiente marca sin guardar en Gastos', () => {
 
   const malo = post({ action: 'resolverPendiente', idToken: validToken(), row: lista[0].row, estado: 'otro' });
   assert.strictEqual(malo.json.error, 'BAD_REQUEST');
+});
+
+say('\n== Fuentes de mails (hoja Fuentes) ==');
+
+function resetFuentes() {
+  const i = spreadsheets.findIndex((s) => s.name === CONFIG.FUENTES_SHEET);
+  if (i > 0) spreadsheets.splice(i, 1);
+}
+function fuentesSheet() { return fakeSpreadsheet.getSheetByName(CONFIG.FUENTES_SHEET); }
+
+check('la hoja Fuentes se siembra con los patrones de CONFIG', () => {
+  resetFuentes();
+  const patrones = readFuentes_();
+  assert.deepStrictEqual(patrones, CONFIG.MAIL_FILTROS);
+  const sheet = fuentesSheet();
+  assert.ok(sheet, 'debería crear la hoja Fuentes');
+  assert.deepStrictEqual(sheet.getRange(1, 1, 1, 5).getValues()[0], CONFIG.FUENTES_HEADERS);
+  assert.strictEqual(sheet.getCell(2, 2), 'TRUE');
+});
+
+check('Activo = FALSE saca el patrón de la búsqueda', () => {
+  resetFuentes();
+  const sheet = getFuentesSheet_();
+  readFuentes_();
+  sheet.setCell(2, 2, 'FALSE');
+
+  const activos = readFuentes_();
+  assert.ok(activos.indexOf(CONFIG.MAIL_FILTROS[0]) === -1, JSON.stringify(activos));
+  assert.strictEqual(activos.length, CONFIG.MAIL_FILTROS.length - 1);
+
+  store.delete('MAIL_QUERY');
+  const query = mailQuery_(7);
+  assert.ok(query.indexOf(CONFIG.MAIL_FILTROS[0]) === -1, query);
+  assert.ok(query.indexOf(CONFIG.MAIL_FILTROS[1]) > -1, query);
+  resetFuentes();
+});
+
+check('diagFiltros cuenta por fuente y marca las que no se usan', () => {
+  resetFuentes();
+  mailState.porConsulta = {
+    'subject:"Movimiento Galicia"': [makeThread([makeMail('x@galicia.com', 'Movimiento Galicia Pagaste: $1', 'EN KIOSCO', null, 'g1')])],
+    'from:pedidosya.com': [makeThread([makeMail('x@pedidosya.com', 'Tu pedido', '$2', null, 'g2')])]
+  };
+
+  const out = diagFiltros(90);
+  assert.ok(out.indexOf('Movimiento Galicia') > -1, out);
+  assert.ok(out.indexOf('2 mails') === -1, out);
+  assert.ok(out.indexOf('1 mails') > -1, out);
+  assert.ok(out.indexOf('Sin uso en 90 días') > -1, out);
+  assert.ok(out.indexOf('from:naranja.com') > -1, out);
+
+  const sheet = fuentesSheet();
+  assert.strictEqual(String(sheet.getCell(2, 3)), '1');
+  assert.strictEqual(String(sheet.getCell(3, 3)), '1');
+  assert.strictEqual(String(sheet.getCell(4, 3)), '0');
+
+  mailState.porConsulta = null;
+  resetFuentes();
 });
 
 say('\n== Auditoría y diagnóstico ==');
