@@ -388,6 +388,10 @@ Ya con el permiso concedido:
 Los avisos de *ingreso* (“Recibiste plata”, acreditaciones, reintegros) se marcan como
 `ignorado`, igual que las publicidades.
 
+Las **transferencias** también se capturan si el banco las avisa por mail (BBVA manda
+“Realizaste una transferencia” con destinatario e importe). Si tu banco no avisa, la
+alternativa es capturar el comprobante con una captura de pantalla y **Compartir → Gastos**.
+
 Qué mails se miran se edita en la hoja **`Fuentes`** (`Patrón | Activo | Mails | Último | Notas`):
 poné `FALSE` en **Activo** para dejar de mirar una fuente, o agregá una fila con tu patrón de Gmail
 (ej.: `from:banco.com`). `CONFIG.MAIL_FILTROS` es solo la semilla inicial; `diagFiltros()` completa

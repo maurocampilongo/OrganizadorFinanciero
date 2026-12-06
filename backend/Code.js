@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.17.1';
+var VERSION = '1.18.0';
 
 /**
  * Valores de referencia.
@@ -87,6 +87,8 @@ var CONFIG = {
   // la Propiedad del script MAIL_QUERY.
   MAIL_FILTROS: [
     'subject:"Movimiento Galicia"',
+    'from:avisos@bbva.com.ar subject:transferencia',
+    'from:avisos@bbva.com.ar subject:(consumo OR compra OR débito OR debito)',
     'from:pedidosya.com',
     'from:uber.com',
     'from:mercadopago.com',
@@ -2404,6 +2406,8 @@ function buildMailPrompt_() {
     '- El importe puede estar en el asunto (ej.: "Movimiento Galicia Pagaste: $46.000").',
     '- Si dice "Pagaste", "Consumo", "Débito" o "Compraste", ES un gasto.',
     '- Si dice "Recibiste plata", "te envió", "acreditación", "reintegro" o "transferencia a tu favor", NO es un gasto.',
+    '- Si dice "Realizaste una transferencia" (o "Transferencia realizada") con destinatario e importe: ES un gasto. concepto = destinatario, monto = importe, fecha = la indicada.',
+    '- Los resúmenes de tarjeta o cuenta ("Saldo en pesos", "Pago mínimo", "vence el") NO son gastos.',
     '- Si el aviso NO es un gasto (resumen sin importe, publicidad, aviso de seguridad o de vencimiento), usá concepto "No es un gasto" y monto 0.',
     '- fecha: fecha de la operación en formato YYYY-MM-DD. Si no figura, usá ' + todayIso_() + '.',
     '- concepto: comercio o motivo, corto y legible (máx. 60 caracteres). Ej.: "A TIENDA DE CAFE" → "Tienda de Café"; "PEDIDOSYA*LA PASA" → "PedidosYa". Sin números de tarjeta, cupón ni operación.',
@@ -3051,4 +3055,38 @@ function diagBuscar(texto, dias) {
 
   console.log(lines.join('\n'));
   return lines.join('\n');
+}
+
+/**
+ * Agrega a la hoja "Fuentes" los patrones nuevos de CONFIG.MAIL_FILTROS.
+ * Correr después de cada actualización que sume fuentes (no duplica).
+ */
+function actualizarFuentesMails() {
+  var sheet = getFuentesSheet_();
+  var last = sheet.getLastRow();
+  var existentes = {};
+  if (last >= 2) {
+    sheet.getRange(2, 1, last - 1, 1).getValues().forEach(function (row) {
+      var patron = ensureString_(row[0]);
+      if (patron) existentes[normalizeKey_(patron)] = true;
+    });
+  }
+
+  var nuevas = [];
+  (CONFIG.MAIL_FILTROS || []).forEach(function (patron) {
+    if (existentes[normalizeKey_(patron)]) return;
+    nuevas.push([sanitizeCell_(patron), 'TRUE', '', '', '']);
+  });
+
+  if (nuevas.length) {
+    var start = sheet.getLastRow() + 1;
+    sheet.getRange(start, 1, nuevas.length, CONFIG.FUENTES_HEADERS.length).setValues(nuevas);
+    SpreadsheetApp.flush();
+  }
+
+  var msg = nuevas.length
+    ? 'Fuentes nuevas: ' + nuevas.length + ' → ' + nuevas.map(function (f) { return f[0]; }).join(' · ')
+    : 'No había fuentes nuevas para agregar.';
+  console.log(msg);
+  return msg;
 }

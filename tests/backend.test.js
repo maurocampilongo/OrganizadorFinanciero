@@ -1652,6 +1652,37 @@ check('Activo = FALSE saca el patrón de la búsqueda', () => {
   resetFuentes();
 });
 
+check('actualizarFuentesMails agrega solo lo que falta', () => {
+  resetFuentes();
+  const sheet = getFuentesSheet_();
+  readFuentes_();
+  const antes = sheet.getLastRow();
+  const primera = actualizarFuentesMails();
+  assert.ok(primera.indexOf('No había fuentes nuevas') > -1, primera);
+  assert.strictEqual(sheet.getLastRow(), antes);
+
+  // borramos una fila y la tiene que volver a agregar
+  sheet.deleteRow(2);
+  const despues = actualizarFuentesMails();
+  assert.ok(despues.indexOf('Fuentes nuevas: 1') > -1, despues);
+  assert.strictEqual(sheet.getLastRow(), antes);
+  resetFuentes();
+});
+
+check('la búsqueda incluye las transferencias de BBVA', () => {
+  resetFuentes();
+  store.delete('MAIL_QUERY');
+  const query = mailQuery_(7);
+  assert.ok(query.indexOf('from:avisos@bbva.com.ar subject:transferencia') > -1, query);
+  resetFuentes();
+});
+
+check('el prompt de mails explica transferencias y resúmenes', () => {
+  const prompt = buildMailPrompt_();
+  assert.ok(prompt.indexOf('Realizaste una transferencia') > -1, prompt);
+  assert.ok(prompt.indexOf('Saldo en pesos') > -1, prompt);
+});
+
 check('diagFiltros cuenta por fuente y marca las que no se usan', () => {
   resetFuentes();
   mailState.porConsulta = {
@@ -1667,9 +1698,13 @@ check('diagFiltros cuenta por fuente y marca las que no se usan', () => {
   assert.ok(out.indexOf('from:naranja.com') > -1, out);
 
   const sheet = fuentesSheet();
-  assert.strictEqual(String(sheet.getCell(2, 3)), '1');
-  assert.strictEqual(String(sheet.getCell(3, 3)), '1');
-  assert.strictEqual(String(sheet.getCell(4, 3)), '0');
+  const conteo = {};
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues().forEach(function (row) {
+    conteo[String(row[0])] = String(row[2]);
+  });
+  assert.strictEqual(conteo['subject:"Movimiento Galicia"'], '1', JSON.stringify(conteo));
+  assert.strictEqual(conteo['from:pedidosya.com'], '1', JSON.stringify(conteo));
+  assert.strictEqual(conteo['from:naranja.com'], '0', JSON.stringify(conteo));
 
   mailState.porConsulta = null;
   resetFuentes();
