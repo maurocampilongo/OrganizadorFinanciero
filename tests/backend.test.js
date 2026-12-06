@@ -221,11 +221,25 @@ global.SpreadsheetApp = {
 };
 
 const authState = { status: 'NOT_REQUIRED', url: null };
+const triggerState = { triggers: [] };
 global.ScriptApp = {
   AuthMode: { FULL: 'FULL' },
   getAuthorizationInfo: () => ({
     getAuthorizationStatus: () => authState.status,
     getAuthorizationUrl: () => authState.url
+  }),
+  getProjectTriggers: () => triggerState.triggers.slice(),
+  deleteTrigger: (trigger) => { triggerState.triggers = triggerState.triggers.filter((t) => t !== trigger); },
+  newTrigger: (fn) => ({
+    timeBased: () => ({
+      everyMinutes: (minutes) => ({
+        create: () => {
+          const trigger = { getHandlerFunction: () => fn, minutes: minutes };
+          triggerState.triggers.push(trigger);
+          return trigger;
+        }
+      })
+    })
   })
 };
 
@@ -1182,6 +1196,24 @@ check('diag informa hojas, categorías y comercios sin exponer importes', () => 
   assert.strictEqual(typeof res.json.comercios, 'number');
   assert.deepStrictEqual(res.json.problemas, []);
   assert.ok(res.text.indexOf('1500') === -1, 'no debe mostrar importes');
+});
+
+check('instalarTriggerMails crea un solo disparador cada 10 minutos', () => {
+  triggerState.triggers = [
+    { getHandlerFunction: () => 'procesarMails' },
+    { getHandlerFunction: () => 'otraCosa' }
+  ];
+  const out = instalarTriggerMails();
+  assert.ok(out.indexOf('cada 10 minutos') > -1, out);
+
+  const propios = triggerState.triggers.filter((t) => t.getHandlerFunction() === 'procesarMails');
+  assert.strictEqual(propios.length, 1, 'no debe duplicar el disparador');
+  assert.strictEqual(propios[0].minutes, 10);
+  assert.strictEqual(triggerState.triggers.length, 2);
+
+  const quitado = quitarTriggerMails();
+  assert.ok(quitado.indexOf('1') > -1, quitado);
+  assert.strictEqual(triggerState.triggers.filter((t) => t.getHandlerFunction() === 'procesarMails').length, 0);
 });
 
 check('las acciones de categorías exigen token', () => {

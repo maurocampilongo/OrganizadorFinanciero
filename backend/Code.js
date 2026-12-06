@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.16.0';
+var VERSION = '1.16.1';
 
 /**
  * Valores de referencia.
@@ -2672,20 +2672,33 @@ function procesarMails(max) {
 
 /** Crea (o repara) el disparador cada 10 minutos. Correr una vez. */
 function instalarTriggerMails() {
-  ScriptApp.getProjectTriggers().forEach(function (trigger) {
-    if (trigger.getHandlerFunction() === 'procesarMails') ScriptApp.deleteTrigger(trigger);
-  });
-  ScriptApp.newTrigger('procesarMails').timeBased().everyMinutes(10).create();
-  return 'Listo: procesarMails() va a correr cada 10 minutos.';
+  try {
+    ScriptApp.getProjectTriggers().forEach(function (trigger) {
+      if (trigger.getHandlerFunction() === 'procesarMails') ScriptApp.deleteTrigger(trigger);
+    });
+    ScriptApp.newTrigger('procesarMails').timeBased().everyMinutes(10).create();
+  } catch (err) {
+    var faltan = 'No pudimos crear el disparador: ' + shortError_(err) +
+      ' — falta el permiso de activadores (script.scriptapp). Volvé a ejecutar esta función y aceptá el permiso.';
+    console.log(faltan);
+    return faltan;
+  }
+  var listo = 'Listo: procesarMails() va a correr cada 10 minutos.';
+  console.log(listo);
+  return listo;
 }
 
 /** Saca el disparador automático. */
 function quitarTriggerMails() {
-  var borrados = 0;
-  ScriptApp.getProjectTriggers().forEach(function (trigger) {
-    if (trigger.getHandlerFunction() === 'procesarMails') { ScriptApp.deleteTrigger(trigger); borrados++; }
-  });
-  return 'Disparadores borrados: ' + borrados;
+  try {
+    var borrados = 0;
+    ScriptApp.getProjectTriggers().forEach(function (trigger) {
+      if (trigger.getHandlerFunction() === 'procesarMails') { ScriptApp.deleteTrigger(trigger); borrados++; }
+    });
+    return 'Disparadores borrados: ' + borrados;
+  } catch (err) {
+    return 'No pudimos consultar los disparadores: ' + shortError_(err);
+  }
 }
 
 /** Filas pendientes (estado 'pendiente') listas para mostrar en la app. */
