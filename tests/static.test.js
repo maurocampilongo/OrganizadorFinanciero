@@ -93,6 +93,7 @@ check('backend expone comercios en meta', /comercios: readComercios_\(\)/.test(c
 check('backend con hoja Categorías y acciones', /CATEGORIAS_SHEET: 'Categorías'/.test(codeJs) && /function readCategorias_/.test(codeJs) && /'saveCategoria'/.test(codeJs) && /'deleteCategoria'/.test(codeJs));
 check('la IA usa las categorías vigentes', /enum: readCategorias_\(\)\.slice\(\)/.test(codeJs));
 check('backend con diagnóstico de mails (Gmail)', /function diagMails/.test(codeJs) && /function mailQuery_/.test(codeJs) && /function geminiRequestText_/.test(codeJs));
+check('backend con búsqueda libre de mails (diagBuscar)', /function diagBuscar/.test(codeJs));
 check('appsscript declara el permiso de Gmail', appsscript.oauthScopes.indexOf('https://mail.google.com/') > -1, JSON.stringify(appsscript.oauthScopes));
 check('appsscript declara el permiso de activadores', appsscript.oauthScopes.indexOf('https://www.googleapis.com/auth/script.scriptapp') > -1, JSON.stringify(appsscript.oauthScopes));
 check('la app incluye la ayuda Cómo funciona', /id="ayuda-card"/.test(html) && /Cómo funciona/.test(html));

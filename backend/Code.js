@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.17.0';
+var VERSION = '1.17.1';
 
 /**
  * Valores de referencia.
@@ -2998,6 +2998,56 @@ function diagFiltros(dias) {
   problemas.forEach(function (item) { lines.push('  - ' + item); });
   lines.push('');
   lines.push('RESULTADO: ' + (problemas.length ? 'revisar' : 'ok'));
+
+  console.log(lines.join('\n'));
+  return lines.join('\n');
+}
+
+/**
+ * Búsqueda libre en Gmail, para descubrir qué manda el banco.
+ *   diagBuscar()                       -> transferencias (90 días)
+ *   diagBuscar('from:galicia')         -> todo lo del banco
+ *   diagBuscar('subject:resumen', 180) -> resúmenes de los últimos 6 meses
+ */
+function diagBuscar(texto, dias) {
+  var ventana = Number(dias) > 0 ? Number(dias) : 90;
+  var filtro = ensureString_(texto) || 'transferencia OR transferencias OR enviaste OR resumen';
+  var query = 'newer_than:' + ventana + 'd -in:spam -in:trash (' + filtro + ')';
+
+  var lines = ['== Búsqueda de mails =='];
+  lines.push('Consulta: ' + query);
+  lines.push('');
+
+  var threads = [];
+  try {
+    threads = GmailApp.search(query, 0, CONFIG.MAIL_MAX_PER_RUN);
+  } catch (err) {
+    lines.push('Gmail: FALLA — ' + shortError_(err));
+    console.log(lines.join('\n'));
+    return lines.join('\n');
+  }
+
+  lines.push('Encontrados: ' + threads.length);
+  lines.push('');
+  threads.slice(0, 8).forEach(function (thread, i) {
+    var messages = [];
+    try { messages = thread.getMessages() || []; } catch (err) { messages = []; }
+    if (!messages.length) return;
+    var message = messages[messages.length - 1];
+    var body = '';
+    try { body = message.getPlainBody() || ''; } catch (err) { body = ''; }
+    var fecha = '';
+    try { fecha = Utilities.formatDate(message.getDate(), scriptTimeZone_(), 'yyyy-MM-dd HH:mm'); } catch (err) { fecha = ''; }
+    lines.push('[' + (i + 1) + '] ' + fecha + ' · ' + ensureString_(message.getFrom()));
+    lines.push('    Asunto: ' + ensureString_(message.getSubject()).slice(0, 120));
+    lines.push('    Texto: ' + maskMailBody_(body, 400));
+    lines.push('');
+  });
+
+  if (!threads.length) {
+    lines.push('No hay mails con esa búsqueda. Si el banco no manda nada, la alternativa');
+    lines.push('es importar el archivo de movimientos (CSV/Excel del homebanking).');
+  }
 
   console.log(lines.join('\n'));
   return lines.join('\n');
