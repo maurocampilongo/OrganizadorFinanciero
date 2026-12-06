@@ -207,6 +207,14 @@
     .recent .r-edit { background: transparent; border: 0; color: var(--muted); font-size: 1rem; padding: 8px 8px; cursor: pointer; border-radius: 8px; }
     .recent .r-doc { color: var(--muted); font-size: 0.72rem; min-width: 92px; font-variant-numeric: tabular-nums; }
     .recent .r-cat { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+    .pend-item { flex-direction: column; align-items: stretch; gap: 8px; }
+    .pend-top { display: flex; align-items: center; gap: 8px; }
+    .pend-actions { display: flex; align-items: center; gap: 6px; }
+    .pend-actions select {
+      flex: 1; min-width: 0; min-height: 44px; padding: 6px 8px; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--card-2); color: var(--text);
+      font: inherit; font-size: 1rem;
+    }
     .cat-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
     .cat-add input {
       flex: 1 1 130px; min-width: 0; min-height: 44px; padding: 8px 10px;
@@ -454,7 +462,7 @@
         <button type="button" class="ghost" id="btn-install" hidden>Instalar en el celular</button>
         <button type="button" class="ghost" id="btn-update">Buscar actualización</button>
       </div>
-      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.15.0</span></span>
+      <span class="muted tiny">Organizador Financiero · <span id="version-label">v1.16.0</span></span>
       <p class="footer-status" id="update-status" role="status" aria-live="polite"></p>
     </footer>
   </div>
@@ -482,7 +490,7 @@
       EXPIRY_MARGIN_MS: 60000
     };
 
-    const VERSION = '1.15.0';
+    const VERSION = '1.16.0';
 
     const PHOTO_HINT = 'Tocá para sacar la foto, arrastrala acá o pegala con Ctrl+V.';
     const SHARE_CACHE = 'gastos-share-v1';
@@ -509,6 +517,7 @@
       comercios: [],
       comerciosPending: [],
       pendientes: [],
+      pendienteEditando: 0,
       categoriaEditando: '',
       documento: '',
       editing: null,
@@ -710,6 +719,8 @@
       state.editing = null;
       state.comercios = [];
       state.comerciosPending = [];
+      state.pendientes = [];
+      state.pendienteEditando = 0;
       state.documento = '';
       syncDocChip();
       if (state.expiryTimer) {
@@ -1301,6 +1312,11 @@
           );
           showUndo(result.row, data);
           if (memorizado) rememberComercio(memorizado);
+          if (state.pendienteEditando) {
+            const aviso = state.pendienteEditando;
+            state.pendienteEditando = 0;
+            resolverPendiente(aviso);
+          }
         }
 
         loadSummary();
@@ -1823,6 +1839,8 @@
         loadPendientes: loadPendientes,
         renderPendientes: renderPendientes,
         confirmarPendiente: confirmarPendiente,
+        actualizarCategoriaPendiente: actualizarCategoriaPendiente,
+        editarPendiente: editarPendiente,
         descartarPendiente: descartarPendiente,
         renderComercios: renderComercios,
         renderCategorias: renderCategorias,
@@ -1915,19 +1933,46 @@
 
       state.pendientes.forEach((item) => {
         const li = document.createElement('li');
+        li.className = 'pend-item';
+
+        const top = document.createElement('div');
+        top.className = 'pend-top';
         const date = document.createElement('span');
         date.className = 'r-date';
         const iso = String(item.fecha || '');
         date.textContent = iso.slice(8, 10) + '/' + iso.slice(5, 7);
-
         const concept = document.createElement('span');
         concept.className = 'r-concept';
-        concept.textContent = (item.concepto || '(sin concepto)') + ' · ' + (item.categoria || '');
+        concept.textContent = item.concepto || '(sin concepto)';
         concept.title = item.origen || '';
-
         const amount = document.createElement('span');
         amount.className = 'r-amount';
         amount.textContent = money(item.monto, 2);
+        top.appendChild(date);
+        top.appendChild(concept);
+        top.appendChild(amount);
+
+        const actions = document.createElement('div');
+        actions.className = 'pend-actions';
+
+        const select = document.createElement('select');
+        select.className = 'pend-cat';
+        select.setAttribute('aria-label', 'Categoría de ' + (item.concepto || 'aviso'));
+        APP_CONFIG.CATEGORIAS.forEach((nombre) => {
+          const option = document.createElement('option');
+          option.value = nombre;
+          option.textContent = nombre;
+          select.appendChild(option);
+        });
+        if (APP_CONFIG.CATEGORIAS.indexOf(item.categoria) > -1) select.value = item.categoria;
+        select.addEventListener('change', () => actualizarCategoriaPendiente(item, select.value));
+
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'r-edit';
+        edit.setAttribute('aria-label', 'Editar ' + (item.concepto || 'aviso'));
+        edit.textContent = '✏️';
+        edit.addEventListener('click', () => editarPendiente(item));
 
         const ok = document.createElement('button');
         ok.type = 'button';
@@ -1943,11 +1988,12 @@
         remove.textContent = '🗑';
         remove.addEventListener('click', () => descartarPendiente(item));
 
-        li.appendChild(date);
-        li.appendChild(concept);
-        li.appendChild(amount);
-        li.appendChild(ok);
-        li.appendChild(remove);
+        actions.appendChild(select);
+        actions.appendChild(edit);
+        actions.appendChild(ok);
+        actions.appendChild(remove);
+        li.appendChild(top);
+        li.appendChild(actions);
         list.appendChild(li);
       });
     }
@@ -1988,6 +2034,53 @@
         setPendientesStatus('Descartado.', 'ok');
       } catch (err) {
         setPendientesStatus('No pudimos descartar el aviso. ' + describeError(err), 'error');
+      }
+    }
+
+    /** Cambia la categoría del aviso; el backend la recuerda para la próxima. */
+    async function actualizarCategoriaPendiente(item, categoria) {
+      if (!item || !state.token) return;
+      setPendientesStatus('Guardando categoría…');
+      try {
+        const data = await api('actualizarPendiente', { row: item.row, categoria: categoria }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.pendientes = Array.isArray(data.pendientes) ? data.pendientes : state.pendientes;
+        renderPendientes();
+        setPendientesStatus('Categoría: ' + categoria + '. Se recuerda para la próxima.', 'ok');
+      } catch (err) {
+        setPendientesStatus('No pudimos cambiar la categoría. ' + describeError(err), 'error');
+        renderPendientes();
+      }
+    }
+
+    /** Carga el aviso en el formulario para corregirlo y guardarlo. */
+    function editarPendiente(item) {
+      if (!item) return;
+      state.pendienteEditando = item.row;
+      state.documento = normalizeDoc(item.documento);
+      syncDocChip();
+
+      $('fecha').value = item.fecha;
+      $('concepto').value = String(item.concepto || '').slice(0, 120);
+      $('monto').value = Number(item.monto || 0).toFixed(2);
+      if (APP_CONFIG.CATEGORIAS.indexOf(item.categoria) > -1) $('categoria').value = item.categoria;
+      if (APP_CONFIG.PERSONAS.indexOf(item.persona) > -1) $('persona').value = item.persona;
+      ['fecha', 'concepto', 'monto', 'categoria', 'persona'].forEach((id) => $(id).classList.add('autofilled'));
+
+      const banner = $('review-banner');
+      banner.textContent = 'Aviso de mail: “' + (item.origen || 'sin asunto') + '”. Corregí lo que haga falta y guardá.';
+      banner.hidden = false;
+      setFormStatus('Editando el aviso pendiente…');
+      try { $('form-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (err) { /* ignorado */ }
+    }
+
+    /** Marca el aviso como confirmado sin volver a guardarlo. */
+    async function resolverPendiente(row) {
+      try {
+        const data = await api('resolverPendiente', { row: row, estado: 'confirmado' }, APP_CONFIG.FETCH_TIMEOUT_MS);
+        state.pendientes = Array.isArray(data.pendientes) ? data.pendientes : state.pendientes.filter((p) => p.row !== row);
+        renderPendientes();
+      } catch (err) {
+        // Si falla, el aviso sigue pendiente; no bloquea el gasto ya guardado.
       }
     }
 

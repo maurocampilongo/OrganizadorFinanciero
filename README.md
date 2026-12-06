@@ -388,8 +388,18 @@ Los avisos de *ingreso* (“Recibiste plata”, acreditaciones, reintegros) se m
 `ignorado`, igual que las publicidades.
 
 En la app aparece la tarjeta **📥 Pendientes de mails** (arriba de “Leer un ticket”):
-**✔** guarda el gasto en la planilla (y memoriza el comercio si trae CUIT) y **🗑** lo
-descarta. La tarjeta se oculta cuando no queda nada.
+
+| Control | Qué hace |
+|---|---|
+| lista desplegable | cambia la **categoría** del aviso; se recuerda para ese comercio |
+| **✏️** | carga el aviso en el formulario para corregir concepto, monto, fecha o persona; al guardar queda confirmado |
+| **✔** | guarda directo en la planilla (y memoriza el comercio si trae CUIT) |
+| **🗑** | descarta el aviso (no toca la planilla) |
+
+La tarjeta se oculta cuando no queda nada. La categoría que elegís para un comercio se
+guarda en la hoja `Comercios` (fila sin CUIT) y se aplica automáticamente la próxima
+vez, tanto en avisos como en tickets: si “Mostaza” siempre es *Salidas*, corregilo una
+vez y listo.
 
 Para que sea automático alcanza con correr **`instalarTriggerMails()`** una vez: cada
 10 minutos busca avisos nuevos y los deja en `Pendientes`. `quitarTriggerMails()` lo

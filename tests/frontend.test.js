@@ -701,9 +701,31 @@ const SIGN_IN = `(() => {
     })()`);
     check('muestra los pendientes de mails', pend.visible === true && pend.count === '2' && pend.items === 2 && pend.first.indexOf('Tienda de Café') > -1, JSON.stringify(pend));
 
+    const categoria = await cdp.eval(`(async () => {
+      window.__responses.push({ ok: true, row: 2, categoria: 'Transporte', pendientes: [
+        { row: 2, fecha: '2026-11-28', concepto: 'Tienda de Café', monto: 46000, categoria: 'Transporte', persona: 'Mauro', origen: 'Movimiento Galicia' },
+        { row: 3, fecha: '2026-11-27', concepto: 'PedidosYa', monto: 1191, categoria: 'Salidas', persona: 'Mauro', origen: 'Movimiento Galicia' }
+      ] });
+      const select = document.querySelector('#pendientes-list li .pend-cat');
+      const antes = select.value;
+      select.value = 'Transporte';
+      select.dispatchEvent(new Event('change'));
+      const started = Date.now();
+      while (Date.now() - started < 4000 && document.getElementById('pendientes-status').textContent.indexOf('Se recuerda') === -1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return {
+        antes: antes,
+        body: JSON.parse(window.__lastCall('actualizarPendiente').options.body),
+        status: document.getElementById('pendientes-status').textContent,
+        seleccionada: document.querySelector('#pendientes-list li .pend-cat').value
+      };
+    })()`);
+    check('se puede cambiar la categoría de un aviso', categoria.antes === 'Salidas' && categoria.body.categoria === 'Transporte' && categoria.body.row === 2 && categoria.status.indexOf('Se recuerda') > -1, JSON.stringify(categoria));
+
     const confirmar = await cdp.eval(`(async () => {
       window.__responses.push({ ok: true, row: 77, pendientes: [{ row: 3, fecha: '2026-11-27', concepto: 'PedidosYa', monto: 1191, categoria: 'Salidas', persona: 'Mauro' }] });
-      document.querySelector('#pendientes-list li .r-edit').click();
+      document.querySelector('#pendientes-list li [aria-label^="Confirmar"]').click();
       const started = Date.now();
       while (Date.now() - started < 4000 && document.getElementById('pendientes-status').textContent.indexOf('Guardado') === -1) {
         await new Promise((r) => setTimeout(r, 50));
@@ -717,9 +739,38 @@ const SIGN_IN = `(() => {
     })()`);
     check('confirmar envía la fila y actualiza la lista', confirmar.body.row === 2 && confirmar.status.indexOf('fila 77') > -1 && confirmar.count === '1' && confirmar.items === 1, JSON.stringify(confirmar));
 
+    const editar = await cdp.eval(`(async () => {
+      document.querySelector('#pendientes-list li [aria-label^="Editar"]').click();
+      const prefill = {
+        concepto: document.getElementById('concepto').value,
+        monto: document.getElementById('monto').value,
+        categoria: document.getElementById('categoria').value,
+        banner: document.getElementById('review-banner').textContent
+      };
+      window.__responses.push({ ok: true, row: 88 });
+      window.__responses.push({ ok: true, row: 3, estado: 'confirmado', pendientes: [] });
+      document.getElementById('expense-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      const started = Date.now();
+      while (Date.now() - started < 8000 && document.getElementById('pendientes-card').hidden === false) {
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      const resolvio = window.__lastCall('resolverPendiente');
+      return {
+        prefill: prefill,
+        save: JSON.parse(window.__lastCall('save').options.body),
+        resolvio: resolvio ? JSON.parse(resolvio.options.body) : null,
+        hidden: document.getElementById('pendientes-card').hidden,
+        status: document.getElementById('form-status').textContent
+      };
+    })()`);
+    check('editar carga el aviso en el formulario', editar.prefill.concepto === 'PedidosYa' && editar.prefill.monto === '1191.00' && editar.prefill.banner.indexOf('Aviso de mail') > -1, JSON.stringify(editar.prefill));
+    check('al guardar el aviso queda confirmado', editar.save.concepto === 'PedidosYa' && editar.resolvio && editar.resolvio.row === 3 && editar.resolvio.estado === 'confirmado' && editar.hidden === true, JSON.stringify(editar));
+
     const descartar = await cdp.eval(`(async () => {
+      window.__responses.push({ ok: true, pendientes: [{ row: 5, fecha: '2026-11-29', concepto: 'Uber', monto: 3450, categoria: 'Transporte', persona: 'Mauro' }] });
+      await __OF__.loadPendientes();
       window.__responses.push({ ok: true, descartado: true, pendientes: [] });
-      document.querySelector('#pendientes-list li .r-del').click();
+      document.querySelector('#pendientes-list li [aria-label^="Descartar"]').click();
       const started = Date.now();
       while (Date.now() - started < 4000 && document.getElementById('pendientes-card').hidden === false) {
         await new Promise((r) => setTimeout(r, 50));
@@ -730,7 +781,7 @@ const SIGN_IN = `(() => {
         status: document.getElementById('pendientes-status').textContent
       };
     })()`);
-    check('descartar no guarda y oculta la tarjeta', descartar.body.row === 3 && descartar.hidden === true && descartar.status.indexOf('Descartado') > -1, JSON.stringify(descartar));
+    check('descartar no guarda y oculta la tarjeta', descartar.body.row === 5 && descartar.hidden === true && descartar.status.indexOf('Descartado') > -1, JSON.stringify(descartar));
 
     console.log('\n== Leer / arrastrar / quitar foto ==');
     console.log('Gasto compartido');

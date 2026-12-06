@@ -46,7 +46,7 @@
 
 'use strict';
 
-var VERSION = '1.15.0';
+var VERSION = '1.16.0';
 
 /**
  * Valores de referencia.
@@ -433,7 +433,7 @@ function doPost(e) {
     var action = typeof body.action === 'string' ? body.action.trim() : '';
     if (action === 'ping') return ok_({ version: VERSION });
     var actions = ['extract', 'save', 'delete', 'summary', 'meta', 'update', 'comercios', 'saveComercio', 'deleteComercio', 'saveCategoria', 'deleteCategoria', 'diag',
-      'pendientes', 'confirmarPendiente', 'descartarPendiente'];
+      'pendientes', 'confirmarPendiente', 'descartarPendiente', 'actualizarPendiente', 'resolverPendiente'];
     if (actions.indexOf(action) === -1) {
       return fail_('BAD_REQUEST', 'Acción desconocida.');
     }
@@ -473,6 +473,8 @@ function doPost(e) {
     if (action === 'pendientes') return ok_({ pendientes: readPendientes_() });
     if (action === 'confirmarPendiente') return handleConfirmarPendiente_(body);
     if (action === 'descartarPendiente') return handleDescartarPendiente_(body);
+    if (action === 'actualizarPendiente') return handleActualizarPendiente_(body);
+    if (action === 'resolverPendiente') return handleResolverPendiente_(body);
 
     if (action === 'extract') {
       if (rateLimited_('extract:' + auth.email, 15, 60)) {
@@ -1030,6 +1032,13 @@ function normalizeExtraction_(raw) {
     if (collapseSpaces_(source.persona)) warnings.push('No reconocimos quién hizo el gasto: revisalo.');
   }
 
+  // Si ya corregiste la categoría de este comercio alguna vez, manda tu elección.
+  var recordada = concepto ? categoriaPorNombre_(concepto) : '';
+  if (recordada && normalizeKey_(recordada) !== normalizeKey_(categoria)) {
+    categoria = recordada;
+    warnings.push('Categoría según tu historial: ' + recordada + '.');
+  }
+
   var documento = normalizeDoc_(source.documento);
   if (!documento && collapseSpaces_(source.documento)) {
     warnings.push('El documento leído no parece un CUIT/CUIL/DNI.');
@@ -1148,6 +1157,7 @@ function handleUpdate_(body) {
       registro: registro,
       compartido: parsed.compartido
     })]);
+    learnCategoriaPorNombre_(parsed.concepto, parsed.categoria);
     SpreadsheetApp.flush();
 
     return ok_({ row: row, updated: true, fecha: parsed.fecha, monto: parsed.monto });
@@ -1207,6 +1217,7 @@ function handleSave_(body) {
     if (parsed.documento) {
       comercio = learnComercio_(parsed.documento, parsed.concepto, parsed.categoria);
     }
+    learnCategoriaPorNombre_(parsed.concepto, parsed.categoria);
     SpreadsheetApp.flush();
 
     return ok_({ row: row, fecha: parsed.fecha, monto: parsed.monto, comercio: comercio });
@@ -1697,6 +1708,65 @@ function ensureComerciosHeaders_(sheet) {
 
   if (sheet.getFrozenRows() < 1) sheet.setFrozenRows(1);
   return matches;
+}
+
+var nombresMemo_ = null;
+
+/**
+ * Categorías recordadas por NOMBRE de comercio (filas de "Comercios" sin CUIT).
+ * Así un aviso de "PedidosYa" que corregís una vez ya viene bien la próxima.
+ */
+function readCategoriasPorNombre_() {
+  if (nombresMemo_) return nombresMemo_;
+  var map = {};
+  try {
+    var sheet = getComerciosSheet_();
+    var last = sheet.getLastRow();
+    if (last >= 2) {
+      var values = sheet.getRange(2, 1, Math.min(last - 1, CONFIG.MAX_COMERCIOS), 3).getValues();
+      values.forEach(function (row) {
+        if (normalizeDoc_(row[0])) return; // esa fila está indexada por CUIT
+        var clave = normalizeKey_(row[1]);
+        var categoria = matchFromList_(row[2], readCategorias_());
+        if (clave && categoria) map[clave] = categoria;
+      });
+    }
+  } catch (err) {
+    map = {};
+  }
+  nombresMemo_ = map;
+  return map;
+}
+
+/** Categoría recordada para ese nombre ('' si no hay). */
+function categoriaPorNombre_(nombre) {
+  var clave = normalizeKey_(nombre);
+  if (!clave) return '';
+  var map = readCategoriasPorNombre_();
+  return map[clave] || '';
+}
+
+/** Guarda "nombre -> categoría" para los próximos avisos/tickets. */
+function learnCategoriaPorNombre_(nombre, categoria) {
+  var name = cleanConcepto_(nombre);
+  var cat = matchFromList_(categoria, readCategorias_());
+  if (!name || !cat) return;
+  var clave = normalizeKey_(name);
+  if (readCategoriasPorNombre_()[clave] === cat) return;
+
+  var sheet = getComerciosSheet_();
+  var last = sheet.getLastRow();
+  var row = 0;
+  if (last >= 2) {
+    var values = sheet.getRange(2, 1, last - 1, 3).getValues();
+    for (var i = 0; i < values.length; i++) {
+      if (normalizeDoc_(values[i][0])) continue;
+      if (normalizeKey_(values[i][1]) === clave) { row = i + 2; break; }
+    }
+  }
+  if (row) sheet.getRange(row, 3).setValue(sanitizeCell_(cat));
+  else if (last < CONFIG.MAX_COMERCIOS) sheet.appendRow(['', name, sanitizeCell_(cat), sanitizeCell_(timestamp_())]);
+  nombresMemo_ = null;
 }
 
 /** Lista de { documento, nombre, categoria }. Ignora filas incompletas. */
@@ -2645,6 +2715,7 @@ function readPendientes_() {
       monto: monto,
       categoria: matchFromList_(row[3], categorias) || defaultCategoria_(categorias),
       persona: matchFromList_(row[4], CONFIG.PEOPLE) || CONFIG.PEOPLE[0],
+      documento: normalizeDoc_(row[5]),
       origen: collapseSpaces_(row[6]).slice(0, 120)
     });
   });
@@ -2701,6 +2772,7 @@ function handleConfirmarPendiente_(body) {
 
     sheet.getRange(row, 9).setValue('confirmado');
     var comercio = parsed.documento ? learnComercio_(parsed.documento, parsed.concepto, parsed.categoria) : null;
+    learnCategoriaPorNombre_(parsed.concepto, parsed.categoria);
     SpreadsheetApp.flush();
 
     return ok_({
@@ -2729,5 +2801,47 @@ function handleDescartarPendiente_(body) {
     return ok_({ descartado: true, pendientes: readPendientes_() });
   } catch (err) {
     return fail_('INTERNAL', 'No pudimos descartar el aviso. Reintentá.', 'descartar: ' + (err && err.stack ? err.stack : err));
+  }
+}
+
+/** Cambia la categoría de un aviso pendiente (y la recuerda para la próxima). */
+function handleActualizarPendiente_(body) {
+  var row = Number(body.row);
+  var categoria = matchFromList_(body.categoria, readCategorias_());
+  if (!categoria) return fail_('BAD_REQUEST', 'Elegí una categoría válida.');
+
+  try {
+    var sheet = getPendientesSheet_();
+    var found = pendienteRow_(sheet, row);
+    if (!found.ok) return fail_('CONFLICT', found.message);
+
+    sheet.getRange(row, 4).setValue(sanitizeCell_(categoria));
+    learnCategoriaPorNombre_(found.values[1], categoria);
+    SpreadsheetApp.flush();
+
+    return ok_({ row: row, categoria: categoria, pendientes: readPendientes_() });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos actualizar el aviso. Reintentá.', 'actualizar: ' + (err && err.stack ? err.stack : err));
+  }
+}
+
+/** Marca el aviso como confirmado o descartado sin volver a guardarlo. */
+function handleResolverPendiente_(body) {
+  var row = Number(body.row);
+  var estado = normalizeKey_(body.estado);
+  if (estado !== 'confirmado' && estado !== 'descartado') {
+    return fail_('BAD_REQUEST', 'Estado inválido.');
+  }
+
+  try {
+    var sheet = getPendientesSheet_();
+    var found = pendienteRow_(sheet, row);
+    if (!found.ok) return fail_('CONFLICT', found.message);
+
+    sheet.getRange(row, 9).setValue(estado);
+    SpreadsheetApp.flush();
+    return ok_({ row: row, estado: estado, pendientes: readPendientes_() });
+  } catch (err) {
+    return fail_('INTERNAL', 'No pudimos actualizar el aviso. Reintentá.', 'resolver: ' + (err && err.stack ? err.stack : err));
   }
 }

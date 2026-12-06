@@ -1527,6 +1527,54 @@ check('descartarPendiente no toca Gastos', () => {
   assert.strictEqual(gastosSheet().getLastRow(), antes, 'descartar no debe guardar');
 });
 
+say('\n== Avisos: editar categoría y resolver ==');
+
+check('actualizarPendiente cambia la categoría y la recuerda', () => {
+  resetPendientes();
+  resetCounters();
+  lockAvailable = true;
+  tokeninfoResponse = tokeninfoFor(validClaims());
+
+  mailState.threads = [makeThread([makeMail('x@galicia.com', 'Movimiento Galicia Pagaste: $2.000', 'EN MOSTAZA', null, 'q1')])];
+  geminiQueue = [geminiWith({ fecha: '2026-11-29', concepto: 'Mostaza', monto: 2000, categoria: 'Otros', persona: 'Mauro' })];
+  procesarMails();
+  mailState.threads = [];
+
+  const lista = post({ action: 'pendientes', idToken: validToken() }).json.pendientes;
+  assert.strictEqual(lista.length, 1, JSON.stringify(lista));
+
+  const res = post({ action: 'actualizarPendiente', idToken: validToken(), row: lista[0].row, categoria: 'Salidas' });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.pendientes[0].categoria, 'Salidas');
+  assert.strictEqual(categoriaPorNombre_('Mostaza'), 'Salidas', 'debería recordar la categoría por nombre');
+
+  const invalida = post({ action: 'actualizarPendiente', idToken: validToken(), row: lista[0].row, categoria: 'NoExiste' });
+  assert.strictEqual(invalida.json.error, 'BAD_REQUEST');
+});
+
+check('la categoría recordada se aplica al leer un aviso nuevo', () => {
+  resetCounters();
+  tokeninfoResponse = tokeninfoFor(validClaims());
+  geminiResponse = geminiWith({ fecha: '2026-11-30', concepto: 'Mostaza', monto: 500, categoria: 'Otros', persona: 'Mauro' });
+  const res = post({ action: 'extract', idToken: validToken(), image: IMAGE_B64 });
+  assert.strictEqual(res.json.data.categoria, 'Salidas', res.text);
+  assert.ok(res.json.warnings.some((w) => w.indexOf('historial') > -1), res.text);
+});
+
+check('resolverPendiente marca sin guardar en Gastos', () => {
+  const lista = post({ action: 'pendientes', idToken: validToken() }).json.pendientes;
+  const antes = gastosSheet().getLastRow();
+
+  const res = post({ action: 'resolverPendiente', idToken: validToken(), row: lista[0].row, estado: 'confirmado' });
+  assert.strictEqual(res.json.ok, true, res.text);
+  assert.strictEqual(res.json.estado, 'confirmado');
+  assert.deepStrictEqual(res.json.pendientes, []);
+  assert.strictEqual(gastosSheet().getLastRow(), antes, 'resolver no debe guardar');
+
+  const malo = post({ action: 'resolverPendiente', idToken: validToken(), row: lista[0].row, estado: 'otro' });
+  assert.strictEqual(malo.json.error, 'BAD_REQUEST');
+});
+
 say('\n== Auditoría y diagnóstico ==');
 
 check('auditSheet detecta problemas sin exponer importes ni conceptos', () => {
